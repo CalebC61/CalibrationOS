@@ -191,6 +191,18 @@ html, body, #root {
 .badge-draft { color: #FDE68A; }
 .badge-new { background: var(--accent); color: #0a0a0a; padding: 1px 6px; }
 .badge-risk { color: #FCA5A5; }
+/* A status mark with the word beside it. Caleb asked for these three. */
+/* unslop-anything-ignore status-dot */
+.badge-booked::before,
+.badge-on_site::before,
+.badge-risk::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
 
 .warranty-banner {
   display: flex;

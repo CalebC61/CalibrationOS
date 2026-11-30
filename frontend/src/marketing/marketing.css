@@ -22,9 +22,9 @@
   --text-muted: #B4B8C2;
   --text-subtle: #6B7280;
   --ink: #0A0A0A;
-  --radius: 12px;
+  --radius: 2px;
   --header-h: 84px;
-  --shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+  --shadow: none;
 }.marketing *, .marketing *::before, .marketing *::after { box-sizing: border-box; }.marketing { scroll-behavior: smooth; }.marketing, .marketing {
   margin: 0;
   background: var(--bg-primary);
@@ -39,34 +39,31 @@
   text-transform: uppercase;
   line-height: 0.95;
 }.marketing .eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--accent-on-tint);
-  background: var(--accent-dim);
-  border: 1px solid rgba(255, 95, 31, 0.3);
-  border-radius: 999px;
-  padding: 0.35rem 0.75rem;
-  margin-bottom: 1rem;
+  display: block;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin-bottom: 0.75rem;
 }.marketing .section { padding: 5.25rem 0; }.marketing .section-kicker {
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--accent-ink);
-  margin-bottom: 0.7rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-muted);
+  margin-bottom: 0.35rem;
 }.marketing .section h2.display { font-size: clamp(2rem, 4vw, 3.1rem); margin-bottom: 0.5rem; }.marketing .lede { color: var(--text-muted); font-size: 1.05rem; max-width: 42rem; }.marketing .accent { color: var(--accent-ink); }.marketing /* Header */
 .site-header {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(42, 46, 55, 0.92);
-  backdrop-filter: blur(16px);
-  border-bottom: 1px solid var(--border);
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-strong);
 }.marketing .header-inner {
   display: flex;
   align-items: center;
@@ -96,14 +93,15 @@
   justify-content: center;
   gap: 0.5rem;
   padding: 0.8rem 1.2rem;
-  border-radius: 8px;
+  border-radius: 2px;
   font-weight: 700;
   font-size: 0.95rem;
+  min-height: 44px;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: filter 150ms ease, transform 150ms ease, background 150ms ease, border-color 150ms ease;
+  transition: filter 150ms ease, background-color 150ms ease, border-color 150ms ease;
   text-align: center;
-}.marketing .btn-primary { background: var(--accent); color: var(--ink); }.marketing .btn-primary:hover { filter: brightness(1.08); transform: translateY(-1px); }.marketing .btn-ghost {
+}.marketing .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }.marketing .btn-primary { background: var(--accent); color: var(--ink); }.marketing .btn-primary:hover { filter: brightness(1.08); }.marketing .btn-ghost {
   background: transparent;
   color: var(--text-primary);
   border-color: var(--border-strong);
@@ -114,58 +112,73 @@
   gap: 3.25rem;
   align-items: center;
 }.marketing .hero h1 { font-size: clamp(2.55rem, 5.5vw, 4.55rem); margin: 0 0 1rem; }.marketing .hero-line { white-space: nowrap; }.marketing .hero .subhead { font-size: 1.15rem; color: var(--text-muted); max-width: 36rem; }.marketing .hero-note { margin-top: 1.15rem; color: var(--text-subtle); font-size: 0.92rem; }.marketing .hero-note a { color: var(--accent-ink); font-weight: 600; }.marketing .app-frame {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  box-shadow: var(--shadow);
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+  border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
 }.marketing .app-bar {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  padding: 0.7rem 0.9rem;
-  background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border);
-}.marketing .app-bar i { width: 8px; height: 8px; border-radius: 50%; background: #5c6370; display: block; }.marketing .app-bar span {
-  margin-left: 0.5rem;
-  font-size: 0.72rem;
+  padding: 0.7rem 0;
+  background: transparent;
+  border-bottom: 1px solid var(--border-strong);
+}.marketing .app-bar i { display: none; }.marketing .app-bar span {
+  margin-left: 0;
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-size: 0.95rem;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-primary);
+}.marketing .app-body { display: grid; grid-template-columns: 132px 1fr; min-height: 340px; }.marketing .app-side { padding: 1rem 0.75rem 1rem 0; border-right: 1px solid var(--border); background: transparent; }.marketing .app-side p {
+  font-size: 0.82rem;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--text-muted);
-}.marketing .app-body { display: grid; grid-template-columns: 132px 1fr; min-height: 340px; }.marketing .app-side { padding: 1rem 0.75rem; border-right: 1px solid var(--border); background: #2F333D; }.marketing .app-side p {
-  font-size: 0.68rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--text-subtle);
   margin: 0 0 0.7rem;
   font-weight: 700;
 }.marketing .app-side a, .marketing .app-side .nav-item {
   display: block;
-  padding: 0.45rem 0.55rem;
-  border-radius: 7px;
-  font-size: 0.82rem;
+  padding: 0.45rem 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  font-size: 0.9rem;
   color: var(--text-muted);
-  margin-bottom: 0.25rem;
-}.marketing .app-side .nav-item.is-on { background: var(--accent-dim); color: var(--accent-on-tint); }.marketing .app-main { padding: 1rem; display: grid; gap: 0.75rem; }.marketing .mini-card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.85rem 0.95rem;
-}.marketing .mini-card h3 { font-size: 0.8rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); margin: 0 0 0.35rem; }.marketing .mini-card strong { display: block; font-size: 0.98rem; }.marketing .mini-card .meta { color: var(--text-muted); font-size: 0.82rem; margin-top: 0.2rem; }.marketing .pill {
+  margin-bottom: 0.15rem;
+}.marketing .app-side .nav-item.is-on { background: transparent; color: var(--text-primary); border-bottom-color: var(--accent); }.marketing .app-main { padding: 1rem 0 1rem 1rem; display: grid; gap: 0; }.marketing .mini-card {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border-strong);
+  border-radius: 0;
+  padding: 0.85rem 0;
+}.marketing .mini-card h3 { font-size: 0.95rem; letter-spacing: 0; text-transform: none; color: var(--text-primary); margin: 0 0 0.35rem; font-weight: 700; }.marketing .mini-card strong { display: block; font-size: 0.98rem; }.marketing .mini-card .meta { color: var(--text-muted); font-size: 0.82rem; margin-top: 0.2rem; }.marketing .pill {
   display: inline-flex;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  padding: 0.15rem 0.45rem;
-  border-radius: 999px;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  padding: 0;
+  border-radius: 0;
   margin-top: 0.45rem;
-}.marketing .pill-ok { background: rgba(16,185,129,0.15); color: var(--green); }.marketing .pill-wait { background: rgba(255,95,31,0.15); color: var(--accent-on-tint); }.marketing /* Cards / steps / grids */
+  background: transparent;
+}.marketing .pill::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}.marketing .pill-ok { color: #6EE7B7; }.marketing .pill-wait { color: #FDE68A; }.marketing /* Cards / steps / grids */
 .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-top: 2rem; }.marketing .step, .marketing .card, .marketing .price-card, .marketing .faq-item, .marketing .quote, .marketing .benefit, .marketing .svc {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+  border-radius: 0;
 }.marketing .step, .marketing .benefit, .marketing .svc, .marketing .card { padding: 1.4rem 1.35rem; }.marketing .step-num {
   font-family: "Oswald", sans-serif;
   font-size: 1.4rem;
@@ -190,12 +203,13 @@
   gap: 1.25rem;
   margin-top: 2rem;
 }.marketing .offer-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-active);
-  border-radius: 16px;
-  padding: 1.8rem 1.6rem;
-  box-shadow: 0 0 0 1px rgba(255,95,31,0.08);
-}.marketing .offer-card .amount { font-family: "Oswald", sans-serif; font-size: 4rem; color: var(--accent); line-height: 1; }.marketing .offer-card .amount span { font-size: 1.1rem; letter-spacing: 0.08em; color: var(--text-muted); margin-left: 0.25rem; }.marketing .band { background: var(--bg-deep); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }.marketing .quotes { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 2rem; }.marketing .quote { padding: 1.35rem 1.3rem; height: 100%; }.marketing .quote p { font-size: 1.02rem; }.marketing .quote cite { display: block; margin-top: 0.85rem; font-style: normal; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-ink); }.marketing .area-split, .marketing .about-split, .marketing .contact-grid, .marketing .two-col {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+  border-radius: 0;
+  padding: 1.4rem 0;
+  box-shadow: none;
+}.marketing .offer-card .amount { font-family: "Oswald", sans-serif; font-size: 4rem; color: var(--accent); line-height: 1; }.marketing .offer-card .amount span { font-size: 1.1rem; letter-spacing: 0; text-transform: none; color: var(--text-muted); margin-left: 0.25rem; }.marketing .band { background: var(--bg-deep); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }.marketing .quotes { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 2rem; }.marketing .quote { padding: 1.35rem 1.3rem; height: 100%; }.marketing .quote p { font-size: 1.02rem; }.marketing .quote cite { display: block; margin-top: 0.85rem; font-style: normal; font-size: 0.9rem; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text-muted); }.marketing .area-split, .marketing .about-split, .marketing .contact-grid, .marketing .two-col {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 2rem;
@@ -291,10 +305,10 @@
   background: var(--bg-deep);
   padding: 3rem 0 1.4rem;
 }.marketing .footer-grid { display: grid; grid-template-columns: 1.4fr 0.8fr 0.9fr 1.1fr; gap: 2rem; }.marketing .footer-lead { color: var(--text-muted); margin: 1rem 0; max-width: 26rem; }.marketing .legal { color: var(--text-subtle); font-size: 0.9rem; margin: 0 0 0.3rem; }.marketing .site-footer h2 {
-  font-size: 0.75rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  font-size: 0.95rem;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-primary);
   margin-bottom: 0.8rem;
 }.marketing .site-footer ul { list-style: none; margin: 0; padding: 0; }.marketing .site-footer li { margin: 0 0 0.45rem; color: var(--text-muted); }.marketing .site-footer a:hover { color: var(--accent-ink); }.marketing .footer-bottom { border-top: 1px solid var(--border); margin-top: 2rem; padding-top: 1rem; color: var(--text-subtle); font-size: 0.85rem; }
 

@@ -15,6 +15,14 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Changed — preview skin, landing page, do not merge (2026-11-30)
+The same preview skin now covers the public home page (`frontend/src/marketing/marketing.css`).
+Words, links, and the FAQ stay. Kickers and the hero label are no longer forced into
+tracked capitals, cards become hairlines, and the pretend app window loses the traffic-light
+chrome. Shared marketing classes also restyle the other public pages that use this file.
+On the day board, Booked, On site, and At risk keep the word and gain an 8px status dot
+in that word's color. No wording change. No backend test change.
+
 ### Changed — preview skin, do not merge (2026-11-30)
 Visual only, on branch `cursor/unslop-skin-preview-5819`. This is a draft preview of
 the [unslop-anything](https://github.com/erkamyaman/unslop-anything) treatment
