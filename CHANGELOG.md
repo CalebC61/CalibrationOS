@@ -15,6 +15,21 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Changed — preview skin, do not merge (2026-11-30)
+Visual only, on branch `cursor/unslop-skin-preview-5819`. This is a draft preview of
+the [unslop-anything](https://github.com/erkamyaman/unslop-anything) treatment
+(a skill and a detector, not a component library). No behavior, API, data model,
+env, billing, email, or SMS change. Shared tokens in `frontend/src/index.css`
+also restyle screens outside the three that were edited by hand: the owner day
+board (`Dashboard.jsx`), the booking form (`BookingForm.jsx`, owner and shop),
+and the phone job (`Field.jsx`).
+
+The brand stays: gunsteel, orange `#FF5F1F`, Saira Stencil on the wordmark and
+page titles, DM Sans, JetBrains Mono. Job rows are hairline work-order lines
+with the time in mono, status is a word instead of a pill, labels are sentence
+case, and orange is reserved for the primary action and a new booking. Corners
+match the OS block (2px). No new dependencies.
+
 ### Changed — public header (2026-11-19)
 The public header is Home, Pricing, Service area, Contact, Shop login, and
 Create account. Services, About, and FAQ stay at `/services`, `/about`, and

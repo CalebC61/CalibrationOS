@@ -168,7 +168,7 @@ export default function Field() {
       <Phone>
         <Header name={auth?.name} onLogout={logout} back={() => setActive(null)} />
         <div className="surface page-fade" style={{ padding: 18, margin: 12 }} data-testid="job-detail">
-          <div className="muted" style={{ fontSize: 12 }}>{formatTime(j.scheduled_start)}</div>
+          <div className="job-clock">{formatTime(j.scheduled_start)}</div>
           <div className="h2" style={{ marginTop: 4 }}>{j.shop_name}</div>
           {auth?.role === "owner" && (
             <button className="btn btn-ghost" style={{ marginTop: 12, width: "100%" }}
@@ -179,10 +179,10 @@ export default function Field() {
           </div>
           <a className="btn btn-ghost" style={{ marginTop: 12, width: "100%" }}
             href={`https://maps.google.com/?q=${encodeURIComponent(j.job_address)}`} target="_blank" rel="noreferrer">
-            📍 {j.job_address}
+            {j.job_address}
           </a>
-          {j.notification_phone && <a className="btn btn-ghost" style={{ marginTop: 8, width: "100%" }} href={`tel:${j.notification_phone}`}>📞 Call shop</a>}
-          <div style={{ marginTop: 16, fontSize: 14, padding: 10, background: "var(--bg-elevated)", borderRadius: 8 }}>
+          {j.notification_phone && <a className="btn btn-ghost" style={{ marginTop: 8, width: "100%" }} href={`tel:${j.notification_phone}`}>Call shop</a>}
+          <div className="field-facts">
             {(j.customer_first_name || j.customer_last_name) && (
               <div><b>Customer:</b> {[j.customer_first_name, j.customer_last_name].filter(Boolean).join(" ")}</div>
             )}
@@ -251,7 +251,8 @@ export default function Field() {
                 </div>
                 {popChoice === "amount" && (
                   <input className="input" style={{ marginTop: 8 }} inputMode="decimal" value={popAmount}
-                    placeholder="450.00" onChange={e => setPopAmount(e.target.value)} data-testid="field-pop-value" />
+                    aria-label="POP dollar amount" placeholder="450.00"
+                    onChange={e => setPopAmount(e.target.value)} data-testid="field-pop-value" />
                 )}
               </div>
               <div style={{ marginTop: 14 }}>
