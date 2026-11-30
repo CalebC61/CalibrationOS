@@ -580,7 +580,7 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
                 )}
               </div>
             )}
-            <div className="elevated" style={{ padding: 14, fontSize: 14 }}>
+            <div className="book-total">
               <Row k="When" v={`${new Date(chosen.start).toLocaleDateString()} · ${fmt(chosen.start)}`} />
               <Row k="Vehicle" v={`${veh.year} ${veh.make} ${veh.model}`} />
               <Row k="Customer" v={[veh.customer_first_name, veh.customer_last_name].filter(s => s.trim()).join(" ")} />

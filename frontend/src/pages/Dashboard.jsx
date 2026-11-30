@@ -336,14 +336,9 @@ export default function Dashboard() {
     <Shell>
       {alerts.count > 0 && (
         <div className="page-fade" style={{ marginBottom: 16, position: "relative" }} data-testid="new-bookings-banner">
-          <button onClick={() => setAlertsOpen(o => !o)} data-testid="new-bookings-pill"
-            style={{ display: "inline-flex", alignItems: "center", gap: 10,
-              background: "var(--accent)", color: "#0a0a0a",
-              border: "1px solid var(--accent)", borderRadius: 999,
-              padding: "8px 16px", fontWeight: 600, fontSize: 14, cursor: "pointer" }}>
-            <span className="pulse-dot" style={{ width: 8, height: 8, borderRadius: 999, background: "#0a0a0a" }} />
+          <button onClick={() => setAlertsOpen(o => !o)} data-testid="new-bookings-pill" className="attention-bar">
             <span data-testid="new-bookings-count">{alerts.count}</span> new booking{alerts.count === 1 ? "" : "s"} since you last looked
-            <span style={{ fontSize: 12 }}>{alertsOpen ? "▲" : "▼"}</span>
+            <span style={{ marginLeft: "auto", fontSize: 12 }}>{alertsOpen ? "▲" : "▼"}</span>
           </button>
           {alertsOpen && (
             <div className="surface page-fade" style={{
@@ -382,11 +377,7 @@ export default function Dashboard() {
       )}
 
       {summary && summary.shop_emails_enabled === false && (
-        <Link to="/settings?section=email" data-testid="shop-emails-off" style={{
-          display: "inline-block", marginBottom: 12, padding: "4px 10px", borderRadius: 999,
-          background: "rgba(245, 158, 11, 0.16)", color: "var(--yellow)",
-          fontSize: 13, fontWeight: 600, textDecoration: "none",
-        }}>
+        <Link to="/settings?section=email" data-testid="shop-emails-off" className="hold-note">
           Shop emails are on hold — view held emails
         </Link>
       )}
@@ -460,7 +451,7 @@ export default function Dashboard() {
               <span className="muted" style={{ fontSize: 12, fontWeight: 400, display: "flex", gap: 10, flexWrap: "wrap" }}>
                 {routingTechs.map(t => (
                   <span key={t.id} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: 99, background: t.color || "#FF5F1F" }} />
+                    <span aria-hidden="true" style={{ width: 8, height: 8, background: t.color || "#FF5F1F" }} />
                     {t.name}
                   </span>
                 ))}
@@ -682,13 +673,9 @@ function countLine(group) {
 
 function Metric({ label, value, highlight }) {
   return (
-    <div className="surface" style={{
-      padding: "10px 16px", minWidth: 100,
-      borderColor: highlight === "red" ? "var(--red)" : "var(--border)",
-      boxShadow: highlight === "red" ? "0 0 18px rgba(239,68,68,0.18)" : undefined,
-    }}>
-      <div className="muted" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.1em" }}>{label}</div>
-      <div className="font-display" style={{ fontSize: 22, fontWeight: 700, color: highlight === "red" ? "var(--red)" : undefined }}>{value}</div>
+    <div className="day-tally">
+      <div className="day-tally-label">{label}</div>
+      <div className="day-tally-value" style={{ color: highlight === "red" ? "#FCA5A5" : undefined }}>{value}</div>
     </div>
   );
 }
@@ -699,7 +686,7 @@ function ZonePanel({ title, subtitle, zone, jobs, onStatus, onComplete, onPaymen
     <section data-testid={`zone-panel-${zone}`}>
       <div className="zone-header">
         <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <span style={{ width: 10, height: 10, borderRadius: 99, background: accent }} />
+          <span aria-hidden="true" style={{ width: 10, height: 10, background: accent }} />
           {title}
         </span>
         <span style={{ fontSize: 12 }}>{subtitle} · {jobs.length} jobs</span>
@@ -707,7 +694,7 @@ function ZonePanel({ title, subtitle, zone, jobs, onStatus, onComplete, onPaymen
       {jobs.length === 0 && (
         <div className="surface muted" style={{ padding: 20, textAlign: "center" }}>No jobs for this technician yet.</div>
       )}
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
         {jobs.map((j, idx) => (
           <JobCard key={j.id} job={j} index={idx + 1} onStatus={onStatus} onComplete={onComplete}
             onPayment={onPayment} onCharge={onCharge}
@@ -802,16 +789,23 @@ function JobCard({ job, index, onStatus, onComplete, onPayment, onCharge, onOuts
       onDrop={onHandleDrop}
       data-testid={`job-card-${job.id}`}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-        <div style={{ flex: 1 }}>
+      <div className="job-row">
+        <div className="job-when">
+          <div className="job-clock">{formatTime(job.scheduled_start)}</div>
+          <div className="muted" style={{ fontSize: 12 }}>{job.drive_time_minutes} min drive</div>
+          {job.status === "requested" && job.extra_drive_minutes != null && (
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              About {job.extra_drive_minutes} min extra driving. Day ends about {job.later_finish_minutes} min later.
+            </div>
+          )}
+          <div className="font-mono" style={{ fontSize: 13, marginTop: 4 }}>${job.price.toFixed(2)}</div>
+        </div>
+        <div className="job-main">
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4, flexWrap: "wrap" }}>
-            <span className="font-mono" style={{
-              background: "var(--bg-elevated)", padding: "2px 8px", borderRadius: 6,
-              fontSize: 12, fontWeight: 600,
-            }}>#{index}</span>
+            <span className="font-mono job-index">{index}</span>
             <span className={`badge badge-${job.status}`}>{jobStatusLabel(job.status)}</span>
             <WarrantyBadge job={job} />
-            {isNew && <span className="badge" style={{ background: "var(--accent)", color: "#0a0a0a", border: "1px solid var(--accent)" }} data-testid="badge-new">NEW</span>}
+            {isNew && <span className="badge badge-new" data-testid="badge-new">New</span>}
             {job.outside_service_area && !job.calibration_not_performed && <span className="badge badge-draft">Outside area +$30</span>}
             {job.calibration_not_performed && <span className="badge badge-draft">Trip fee only</span>}
             {job.payment_mode === "invoice_hold" && !jobIsPaid(job) && <span className="badge badge-draft">Invoice — hold charge</span>}
@@ -820,12 +814,12 @@ function JobCard({ job, index, onStatus, onComplete, onPayment, onCharge, onOuts
                 Paid ${paidAmount(job)}{job.charged_at ? ` · ${formatTime(job.charged_at)}` : ""}
               </span>
             )}
-            {job.payment_status === "payment_failed" && !jobIsPaid(job) && <span className="badge" style={{ background: "rgba(239,68,68,0.15)", color: "var(--red)" }}>Payment failed</span>}
+            {job.payment_status === "payment_failed" && !jobIsPaid(job) && <span className="badge badge-risk">Payment failed</span>}
             {job.late_fee ? <span className="badge badge-draft">Late fee ${job.late_fee}</span> : null}
             {job.is_at_risk && (
-              <span className="badge" style={{ background: "rgba(239,68,68,0.15)", color: "var(--red)", border: "1px solid rgba(239,68,68,0.3)" }}
+              <span className="badge badge-risk"
                 title={job.risk_reason} data-testid={`badge-at-risk-${job.id}`}>
-                ⚠ AT RISK
+                At risk
               </span>
             )}
           </div>
@@ -835,7 +829,7 @@ function JobCard({ job, index, onStatus, onComplete, onPayment, onCharge, onOuts
           </div>
           <a href={`https://maps.google.com/?q=${encodeURIComponent(job.job_address)}`} target="_blank" rel="noreferrer"
             style={{ display: "inline-block", marginTop: 6, fontSize: 13, color: "var(--accent-ink)" }}>
-            {job.job_address} →
+            {job.job_address}
           </a>
           {(job.customer_first_name || job.notes) && (
             <div style={{ marginTop: 8, fontSize: 13 }}>
@@ -850,16 +844,6 @@ function JobCard({ job, index, onStatus, onComplete, onPayment, onCharge, onOuts
               )}
             </div>
           )}
-        </div>
-        <div style={{ textAlign: "right" }}>
-          <div className="font-display" style={{ fontSize: 18, fontWeight: 700 }}>{formatTime(job.scheduled_start)}</div>
-          <div className="muted" style={{ fontSize: 12 }}>{job.drive_time_minutes} min drive</div>
-          {job.status === "requested" && job.extra_drive_minutes != null && (
-            <div className="muted" style={{ fontSize: 12, marginTop: 4, maxWidth: 180 }}>
-              About {job.extra_drive_minutes} min extra driving. Day ends about {job.later_finish_minutes} min later.
-            </div>
-          )}
-          <div className="font-mono" style={{ fontSize: 13, marginTop: 4 }}>${job.price.toFixed(2)}</div>
         </div>
       </div>
       {job.warranty_skip_reason && (
