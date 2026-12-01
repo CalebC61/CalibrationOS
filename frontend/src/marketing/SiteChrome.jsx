@@ -11,13 +11,13 @@ const LINKS = [
   { to: "/contact", label: "Contact" },
 ];
 
-export function SiteChrome({ children }) {
+export function SiteChrome({ children, home = false }) {
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   useEffect(() => { setOpen(false); }, [pathname]);
   function close() { setOpen(false); }
   return (
-    <div className="marketing">
+    <div className={home ? "marketing is-home" : "marketing"}>
       <header className="site-header">
         <div className="container header-inner">
           <Link className="brand" to="/" aria-label="The Calibration Crew home" onClick={close}>

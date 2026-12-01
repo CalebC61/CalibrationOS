@@ -1,14 +1,15 @@
 import { Link } from "react-router-dom";
 import { FaqList, SiteChrome } from "./SiteChrome";
+import "./home.css";
 
 export default function HomePage() {
   return (
-    <SiteChrome>
+    <SiteChrome home>
       <section className="hero">
         <div className="container hero-grid">
           <div>
             <p className="eyebrow">For auto glass shops · Phoenix Valley</p>
-            <h1 className="display">You set the<br />glass.<br /><span className="accent hero-line">We calibrate it.</span></h1>
+            <h1 className="display">You set the<br />glass.<br /><span className="hero-line">We calibrate it.</span></h1>
             <p className="subhead">Mobile ADAS calibration for auto glass shops. Create a shop account in CalibrationOS to book a visit, track the job, and get the report. We come to your bay or your customer's driveway, anywhere in the Valley.</p>
             <div className="btn-row">
               <Link className="btn btn-primary btn-lg" to="/signup">Create your shop account</Link>
@@ -17,7 +18,13 @@ export default function HomePage() {
             <p className="hero-note">Already have an account? <Link to="/portal/login">Log in to CalibrationOS</Link></p>
           </div>
           <div className="app-frame" aria-hidden="true">
-            <div className="app-bar"><i /><i /><i /><span>CalibrationOS</span></div>
+            <div className="app-bar">
+              <p className="os-stamp">
+                <span className="os-word">CALIBRATION</span>
+                <span className="os-badge">OS</span>
+              </p>
+              <span className="sr-only">CalibrationOS</span>
+            </div>
             <div className="app-body">
               <aside className="app-side">
                 <p>Shop portal</p>
@@ -54,23 +61,23 @@ export default function HomePage() {
           <p className="section-kicker">How it works</p>
           <h2 className="display">From signup to the report</h2>
           <p className="lede">CalibrationOS is how your shop gets into our books, follows the job, and keeps the paperwork in one place.</p>
-          <div className="steps">
-            <article className="step">
+          <ol className="steps">
+            <li className="step">
               <div className="step-num">01</div>
               <h3>Create your shop account</h3>
               <p>Sign up with the shop, a card, and the service agreement. You can book in the same sitting.</p>
-            </article>
-            <article className="step">
+            </li>
+            <li className="step">
               <div className="step-num">02</div>
               <h3>Book a calibration</h3>
               <p>Tell us the vehicle, the calibration type, and a time that works. Book it from your shop account.</p>
-            </article>
-            <article className="step">
+            </li>
+            <li className="step">
               <div className="step-num">03</div>
               <h3>We come to you</h3>
               <p>We calibrate at your bay or your customer's driveway, then the report and invoice show up the same day.</p>
-            </article>
-          </div>
+            </li>
+          </ol>
         </div>
       </section>
 
@@ -89,7 +96,7 @@ export default function HomePage() {
             ].map(([name, price, copy]) => (
               <article className="price-card" key={name}>
                 <h3>{name}</h3>
-                <div className="amount">{price}</div>
+                <p className="amount">{price}</p>
                 <p className="each">per calibration</p>
                 <p>{copy}</p>
               </article>
@@ -108,14 +115,14 @@ export default function HomePage() {
           <h2 className="display">Try us for $50</h2>
           <div className="offer">
             <article className="offer-card">
-              <p className="section-kicker" style={{ margin: "0 0 0.4rem" }}>Introductory rate</p>
-              <div className="amount">$50 <span>first calibration</span></div>
+              <p className="section-kicker">Introductory rate</p>
+              <p className="amount">$50 <span>first calibration</span></p>
               <p>Your first job with us is $50, so you can see how the process feels in your shop before you commit to regular work.</p>
             </article>
             <article className="offer-card">
-              <p className="section-kicker" style={{ margin: "0 0 0.4rem" }}>The 5-Star Guarantee</p>
+              <p className="section-kicker">The 5-Star Guarantee</p>
               <h3>You only pay that $50 if the first job earns your shop a 5-star review.</h3>
-              <p style={{ marginTop: "0.8rem" }}>If your customer does not leave your shop a 5-star review after we handle their calibration, you do not pay a dime for that first job.</p>
+              <p>If your customer does not leave your shop a 5-star review after we handle their calibration, you do not pay a dime for that first job.</p>
             </article>
           </div>
         </div>
@@ -168,7 +175,7 @@ export default function HomePage() {
         <div className="container">
           <h2 className="display">Ready for the next windshield?</h2>
           <p className="lede">Create a shop account to get into CalibrationOS. After that, you can log in anytime to book and get reports.</p>
-          <div className="btn-row" style={{ justifyContent: "center" }}>
+          <div className="btn-row">
             <Link className="btn btn-primary btn-lg" to="/signup">Create your shop account</Link>
             <Link className="btn btn-ghost btn-lg" to="/portal/login">Log in</Link>
           </div>

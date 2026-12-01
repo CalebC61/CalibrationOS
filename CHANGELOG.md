@@ -15,6 +15,15 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Changed — public home page layout (2026-12-01)
+The public home page (`/`) is restyled only. Pricing, service area, about,
+FAQ, contact, signup, the shop portal, and the owner app are unchanged.
+Styles live in `frontend/src/marketing/home.css` and apply when `SiteChrome`
+gets `home` (the home route passes it). Copy is unchanged. The gunsteel
+ground, orange button fill, stencil wordmark, and orange OS block stay.
+The home hero no longer draws a fake browser window. `check.mjs` from the
+idnd skill is not added to the repo.
+
 ### Changed — public header (2026-11-19)
 The public header is Home, Pricing, Service area, Contact, Shop login, and
 Create account. Services, About, and FAQ stay at `/services`, `/about`, and

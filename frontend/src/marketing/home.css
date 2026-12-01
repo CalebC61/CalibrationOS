@@ -1,0 +1,673 @@
+/* Home route only. Other marketing pages keep marketing.css. */
+
+.marketing.is-home {
+  --accent-hover: #E65516;
+  --home-section: 96px;
+  overflow-x: clip;
+  color-scheme: dark;
+  accent-color: var(--accent);
+  caret-color: var(--accent-ink);
+  scrollbar-color: var(--bg-elevated) var(--bg-deep);
+}
+
+.marketing.is-home ::selection {
+  background: var(--accent);
+  color: var(--ink);
+}
+
+.marketing.is-home .container {
+  width: min(1120px, calc(100% - 48px));
+}
+
+.marketing.is-home h1,
+.marketing.is-home h2,
+.marketing.is-home h3 {
+  overflow-wrap: break-word;
+  text-wrap: balance;
+  min-width: 0;
+}
+
+.marketing.is-home p {
+  text-wrap: pretty;
+}
+
+.marketing.is-home .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.marketing.is-home .display {
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  text-transform: none;
+  line-height: 1.02;
+}
+
+.marketing.is-home .eyebrow,
+.marketing.is-home .section-kicker {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.4;
+  text-transform: none;
+}
+
+.marketing.is-home .section {
+  padding: var(--home-section) 0;
+}
+
+.marketing.is-home .section h2.display {
+  max-width: 16em;
+  margin: 0 0 12px;
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+}
+
+.marketing.is-home .lede {
+  max-width: 62ch;
+  color: var(--text-muted);
+  font-size: 17px;
+  line-height: 1.55;
+}
+
+.marketing.is-home .site-header {
+  background: var(--bg-deep);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: none;
+}
+
+.marketing.is-home .header-inner {
+  min-height: 72px;
+}
+
+.marketing.is-home .brand img {
+  width: 128px;
+}
+
+.marketing.is-home .nav-links a {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.marketing.is-home .nav-links a.is-active {
+  border-bottom-color: var(--text-primary);
+}
+
+.marketing.is-home .btn {
+  min-height: 48px;
+  padding: 12px 18px;
+  border-radius: 8px;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.marketing.is-home .btn-lg {
+  min-height: 52px;
+  padding: 14px 20px;
+  font-size: 16px;
+}
+
+.marketing.is-home a:focus-visible,
+.marketing.is-home button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.marketing.is-home .btn:active {
+  transform: scale(0.98);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .marketing.is-home .btn-primary:hover {
+    filter: none;
+    transform: none;
+    background: var(--accent-hover);
+  }
+
+  .marketing.is-home .btn-ghost:hover {
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
+  }
+}
+
+.marketing.is-home .btn-row {
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.marketing.is-home .hero {
+  padding: 48px 0 80px;
+}
+
+.marketing.is-home .hero-grid {
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  gap: 64px;
+  align-items: start;
+}
+
+.marketing.is-home .hero h1 {
+  margin: 0 0 16px;
+  font-size: clamp(2.75rem, 4.4vw, 4.5rem);
+}
+
+.marketing.is-home .hero-line {
+  white-space: normal;
+}
+
+.marketing.is-home .hero .subhead {
+  max-width: 38rem;
+  color: var(--text-muted);
+  font-size: 17px;
+  line-height: 1.55;
+}
+
+.marketing.is-home .hero-note {
+  margin-top: 16px;
+  color: var(--text-muted);
+  font-size: 16px;
+}
+
+.marketing.is-home .hero-note a {
+  color: var(--text-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.marketing.is-home .os-stamp {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--accent-ink);
+  font-family: "Saira Stencil One", sans-serif;
+  font-size: 28px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+.marketing.is-home .app-bar span {
+  margin: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-transform: none;
+}
+
+.marketing.is-home .app-bar .os-word {
+  color: var(--accent-ink);
+}
+
+.marketing.is-home .app-bar .os-badge {
+  padding: 4px 8px 5px;
+  border-radius: 2px;
+  background: var(--accent);
+  color: var(--ink);
+}
+
+.marketing.is-home .app-frame {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.marketing.is-home .app-bar {
+  position: relative;
+  padding: 20px 20px 8px;
+  background: transparent;
+  border: 0;
+}
+
+.marketing.is-home .app-bar i {
+  display: none;
+}
+
+.marketing.is-home .app-body {
+  display: block;
+  min-height: 0;
+}
+
+.marketing.is-home .app-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+  padding: 0 20px 12px;
+  background: transparent;
+  border: 0;
+}
+
+.marketing.is-home .app-side p {
+  margin: 0 8px 0 0;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.marketing.is-home .app-side .nav-item {
+  display: inline-block;
+  margin: 0;
+  padding: 4px 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.marketing.is-home .app-side .nav-item.is-on {
+  background: transparent;
+  color: var(--text-primary);
+  box-shadow: inset 0 -2px 0 var(--text-primary);
+}
+
+.marketing.is-home .app-main {
+  display: block;
+  padding: 0;
+}
+
+.marketing.is-home .mini-card {
+  padding: 16px 20px 18px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.marketing.is-home .mini-card h3 {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.marketing.is-home .mini-card strong {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.marketing.is-home .mini-card .meta {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+.marketing.is-home .pill,
+.marketing.is-home .pill-ok,
+.marketing.is-home .pill-wait {
+  margin-top: 10px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.marketing.is-home #how-it-works {
+  padding-top: 80px;
+  border-top: 1px solid var(--border);
+}
+
+.marketing.is-home .steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 32px;
+  margin: 40px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.marketing.is-home .step,
+.marketing.is-home .price-card,
+.marketing.is-home .offer-card,
+.marketing.is-home .benefit,
+.marketing.is-home .quote {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.marketing.is-home .step {
+  padding: 0;
+}
+
+.marketing.is-home .step-num {
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.marketing.is-home .step h3,
+.marketing.is-home .benefit h3 {
+  margin: 0 0 8px;
+  font-size: 1.25rem;
+}
+
+.marketing.is-home .step p,
+.marketing.is-home .benefit p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.marketing.is-home .price-grid {
+  display: block;
+  margin-top: 36px;
+  border-top: 1px solid var(--border);
+}
+
+.marketing.is-home .price-card {
+  display: grid;
+  grid-template-columns: minmax(8.5rem, 13rem) 8.75rem minmax(0, 1fr);
+  gap: 4px 28px;
+  align-items: baseline;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.marketing.is-home .price-card h3 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.marketing.is-home .price-card .amount,
+.marketing.is-home .offer-card .amount {
+  margin: 0;
+  color: var(--text-primary);
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.marketing.is-home .price-card .amount {
+  font-size: 1.5rem;
+}
+
+.marketing.is-home .price-card .each {
+  grid-column: 2;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.marketing.is-home .price-card p:last-child {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.marketing.is-home .offer {
+  display: block;
+  max-width: 40rem;
+  margin-top: 36px;
+}
+
+.marketing.is-home .offer-card {
+  padding: 0;
+}
+
+.marketing.is-home .offer-card + .offer-card {
+  margin-top: 36px;
+  padding-top: 36px;
+  border-top: 1px solid var(--border);
+}
+
+.marketing.is-home .offer-card .amount {
+  margin: 4px 0 16px;
+  font-size: clamp(4.5rem, 9vw, 6.5rem);
+}
+
+.marketing.is-home .offer-card .amount span {
+  display: block;
+  margin: 12px 0 0;
+  color: var(--text-muted);
+  font-family: "DM Sans", system-ui, sans-serif;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.marketing.is-home .offer-card h3 {
+  max-width: 22em;
+  margin: 0 0 12px;
+  font-size: clamp(1.35rem, 2vw, 1.75rem);
+  line-height: 1.25;
+}
+
+.marketing.is-home .benefit-grid {
+  display: block;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.marketing.is-home .benefit {
+  display: grid;
+  grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
+  gap: 12px 40px;
+  padding: 24px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.marketing.is-home .quotes {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  column-gap: 64px;
+  align-items: start;
+  margin-top: 36px;
+}
+
+.marketing.is-home .quote {
+  height: auto;
+  margin: 0;
+  padding: 0 0 8px;
+}
+
+.marketing.is-home .quote:first-child {
+  grid-row: 1 / span 3;
+}
+
+.marketing.is-home .quote:first-child p {
+  max-width: 16em;
+  color: var(--text-primary);
+  font-size: clamp(1.7rem, 2.5vw, 2.25rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.marketing.is-home .quote:not(:first-child) {
+  padding: 20px 0;
+  border-top: 1px solid var(--border);
+}
+
+.marketing.is-home .quote:nth-child(2) {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.marketing.is-home .quote cite {
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.marketing.is-home .faq-list {
+  gap: 0;
+  margin-top: 28px;
+  border-top: 1px solid var(--border);
+}
+
+.marketing.is-home .faq-item {
+  overflow: visible;
+  border-bottom: 1px solid var(--border);
+}
+
+.marketing.is-home .faq-item button {
+  min-height: 52px;
+  padding: 16px 0;
+  font-size: 17px;
+}
+
+.marketing.is-home .faq-item button span.mark {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.marketing.is-home .faq-item .faq-body {
+  padding: 0 0 16px;
+  color: var(--text-muted);
+}
+
+.marketing.is-home .cta-final {
+  padding: var(--home-section) 0;
+  text-align: left;
+  background: var(--bg-deep);
+}
+
+.marketing.is-home .cta-final h2 {
+  max-width: 12em;
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+}
+
+.marketing.is-home .cta-final .lede {
+  margin: 0;
+}
+
+.marketing.is-home .cta-final .btn-row {
+  justify-content: flex-start;
+}
+
+.marketing.is-home .site-footer h2 {
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.marketing.is-home .legal,
+.marketing.is-home .footer-bottom,
+.marketing.is-home .footer-lead,
+.marketing.is-home .site-footer li {
+  color: var(--text-muted);
+}
+
+.marketing.is-home .legal,
+.marketing.is-home .footer-bottom {
+  font-size: 15px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marketing.is-home .btn {
+    transition: none;
+  }
+
+  .marketing.is-home .btn:active {
+    transform: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .marketing.is-home .app-side {
+    display: flex;
+  }
+
+  .marketing.is-home .hero-grid,
+  .marketing.is-home .quotes,
+  .marketing.is-home .benefit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .marketing.is-home .quote:first-child {
+    grid-row: auto;
+    padding-bottom: 8px;
+  }
+
+  .marketing.is-home .steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+}
+
+@media (max-width: 760px) {
+  .marketing.is-home {
+    --home-section: 64px;
+  }
+
+  .marketing.is-home .container {
+    width: min(1120px, calc(100% - 32px));
+  }
+
+  .marketing.is-home .hero {
+    padding: 32px 0 48px;
+  }
+
+  .marketing.is-home .hero h1 {
+    font-size: clamp(2.4rem, 11vw, 3.1rem);
+  }
+
+  .marketing.is-home .price-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .marketing.is-home .price-card .each,
+  .marketing.is-home .price-card p:last-child {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .marketing.is-home .price-card p:last-child {
+    margin-top: 8px;
+  }
+
+  .marketing.is-home #how-it-works {
+    padding-top: 64px;
+  }
+}
+
+@media (max-width: 900px) {
+  .marketing.is-home .site-nav {
+    background: var(--bg-deep);
+  }
+}
