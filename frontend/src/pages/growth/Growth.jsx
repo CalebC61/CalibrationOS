@@ -160,6 +160,7 @@ function GrowthEnabled({ bare = false }) {
                 {t.status === "approved" && <button className="btn btn-primary" onClick={() => sendTouch(t.id)} data-testid={`nudge-send-${t.id}`}>Send</button>}
                 {t.status === "sent" && <span className="badge badge-complete">Sent</span>}
               </div>
+              {t.error && <div className="muted" style={{ fontSize: 12, marginTop: 8 }} data-testid={`nudge-error-${t.id}`}>{t.error}</div>}
             </div>
           ))}
         </div>
@@ -263,6 +264,7 @@ function GrowthEnabled({ bare = false }) {
                   {i.status === "approved" &&
                     <button className="btn btn-primary" onClick={() => sendIntro(i.id)}>Send</button>}
                 </div>
+                {i.error && <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>{i.error}</div>}
               </div>
             );
           })}

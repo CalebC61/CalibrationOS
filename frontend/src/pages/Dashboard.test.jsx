@@ -169,6 +169,27 @@ test("dashboard Complete can upload the post-scan and then file the job", async 
   });
 });
 
+test("dashboard Complete can record a fail and notes", async () => {
+  mockGets([{ file_name: "Forsley_post_scan.pdf", content_type: "application/pdf", size_bytes: 2048 }]);
+  api.post.mockResolvedValue({ data: {} });
+  render(<Dashboard />);
+
+  fireEvent.click(await screen.findByTestId("job-action-job-1"));
+  fireEvent.click(await screen.findByTestId("dash-result-fail-job-1"));
+  fireEvent.change(screen.getByTestId("dash-notes-job-1"), { target: { value: "  Camera would not aim.  " } });
+  fireEvent.change(screen.getByTestId("dash-cal-type-job-1"), { target: { value: "static" } });
+  fireEvent.click(screen.getByTestId("dash-pop-none-job-1"));
+  fireEvent.click(screen.getByTestId("dash-complete-job-1"));
+
+  await waitFor(() => expect(completePosts()).toHaveLength(1));
+  expect(completePosts()[0][1]).toEqual({
+    result: "fail",
+    notes: "Camera would not aim.",
+    calibration_type: "static",
+    pop: "none",
+  });
+});
+
 test("owner Delete asks before it removes the job, and Cancel sends nothing", async () => {
   mockGets([]);
   api.delete.mockResolvedValue({ data: { deleted: true, id: "job-1" } });

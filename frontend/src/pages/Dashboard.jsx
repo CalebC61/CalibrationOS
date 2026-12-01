@@ -975,6 +975,8 @@ function canCompleteDraft(doc, calType, popChoice, popAmount) {
 }
 
 function CompleteFields({ job, onSubmit }) {
+  const [result, setResult] = useState("pass");
+  const [notes, setNotes] = useState("");
   const [calType, setCalType] = useState(job.calibration_type || "");
   const [popChoice, setPopChoice] = useState("");
   const [popAmount, setPopAmount] = useState("");
@@ -1018,8 +1020,8 @@ function CompleteFields({ job, onSubmit }) {
     setSubmitting(true);
     try {
       await onSubmit(job.id, {
-        result: "pass",
-        notes: null,
+        result,
+        notes: notes.trim() ? notes.trim() : null,
         calibration_type: calType,
         pop: popChoice === "none" ? "none" : String(popAmount).trim(),
       });
@@ -1030,7 +1032,19 @@ function CompleteFields({ job, onSubmit }) {
 
   return (
     <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--border)" }} data-testid={`complete-form-${job.id}`}>
-      <label className="label" htmlFor={`dash-cal-${job.id}`}>Calibration type *</label>
+      <div className="label" id={`dash-result-label-${job.id}`}>Result *</div>
+      <div style={{ display: "flex", gap: 8 }} role="group" aria-labelledby={`dash-result-label-${job.id}`}>
+        <button type="button" className={"btn " + (result === "pass" ? "btn-primary" : "btn-ghost")}
+          style={{ flex: 1 }} onClick={() => setResult("pass")} data-testid={`dash-result-pass-${job.id}`}>PASS</button>
+        <button type="button" className={"btn " + (result === "fail" ? "btn-primary" : "btn-ghost")}
+          style={{ flex: 1 }} onClick={() => setResult("fail")} data-testid={`dash-result-fail-${job.id}`}>FAIL</button>
+      </div>
+      <div style={{ marginTop: 14 }}>
+        <label className="label" htmlFor={`dash-notes-${job.id}`}>Notes (optional)</label>
+        <textarea id={`dash-notes-${job.id}`} className="input" rows={3} value={notes}
+          onChange={e => setNotes(e.target.value)} data-testid={`dash-notes-${job.id}`} />
+      </div>
+      <label className="label" htmlFor={`dash-cal-${job.id}`} style={{ marginTop: 14 }}>Calibration type *</label>
       <select id={`dash-cal-${job.id}`} className="input" value={calType} onChange={e => setCalType(e.target.value)}
         data-testid={`dash-cal-type-${job.id}`}>
         <option value="">Choose</option>
