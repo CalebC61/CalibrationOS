@@ -117,9 +117,14 @@ def booking_confirmation_email(
 def owner_alert_email(
     *, to, reply_to, when, shop_name, vehicle, address, calibration, price,
     pending: bool, same_day: bool, approve_url: str, decline_url: str,
+    when_label: str | None = None,
 ) -> dict:
-    """Owner alert for a same-day or before-8:00 booking, with one-tap links."""
-    when_text = phoenix_clock(when)
+    """Owner alert for a same-day or before-8:00 booking, with one-tap links.
+
+    `when_label` is the booked window. Exact bookings leave it empty and keep
+    the clock.
+    """
+    when_text = when_label or phoenix_clock(when)
     if same_day and pending:
         why = "Same-day request"
     elif same_day:
@@ -177,6 +182,17 @@ def _customer_text(job: dict) -> str:
     )
 
 
+def _promise_text(job: dict) -> str:
+    """The window the shop was promised. An exact job stays a clock.
+
+    An arrival that slides inside the same window is not a new time.
+    """
+    label = str(job.get("arrival_window_label") or "").strip()
+    if label:
+        return label
+    return _when_text(job.get("scheduled_start"))
+
+
 def _when_text(value) -> str:
     if not value:
         return "—"
@@ -227,7 +243,7 @@ def shop_change_rows(before: dict, after: dict) -> list:
             rows.append((label, old, new))
 
     add("Address", _blank(before.get("job_address")), _blank(after.get("job_address")))
-    add("Date and time", _when_text(before.get("scheduled_start")), _when_text(after.get("scheduled_start")))
+    add("Date and time", _promise_text(before), _promise_text(after))
     add("Customer", _blank(_customer_text(before)), _blank(_customer_text(after)))
     add("Phone", _blank(before.get("notification_phone")), _blank(after.get("notification_phone")))
     add("Email", _blank(before.get("notification_email")), _blank(after.get("notification_email")))
@@ -284,11 +300,13 @@ def job_updated_email(*, to, reply_to, changes, reference: str = "", portal_url:
 
 def job_cancelled_email(
     *, to, reply_to, when, window_end, vehicle, address, calibration, price,
-    reference: str, portal_url: str,
+    reference: str, portal_url: str, around: str | None = None,
 ) -> dict:
     """Shop note after the shop cancels its own job. Same fields as a booking confirmation."""
     date_text = phoenix_date(when)
     window = arrival_window(when, window_end)
+    if around:
+        window = f"{window} (around {around})"
     body = (
         "<p>This job was <strong>cancelled</strong>.</p>"
         "<ul>"
@@ -312,8 +330,15 @@ def job_cancelled_email(
     }
 
 
-def shop_event_email(*, to, reply_to, event, when, vehicle, address, calibration, price) -> dict:
-    """Shop note after the owner approves, declines, reschedules, or cancels."""
+def shop_event_email(
+    *, to, reply_to, event, when, vehicle, address, calibration, price,
+    when_label: str | None = None,
+) -> dict:
+    """Shop note after the owner approves, declines, reschedules, or cancels.
+
+    `when_label` is the booked window, with "around" for the guessed arrival.
+    Exact bookings leave it empty and keep the clock.
+    """
     sentences = {
         "approved": "Caleb approved this calibration.",
         "declined": "Caleb declined this calibration.",
@@ -321,7 +346,7 @@ def shop_event_email(*, to, reply_to, event, when, vehicle, address, calibration
         "cancelled": "This calibration was cancelled.",
     }
     sentence = sentences.get(event) or "This calibration was updated."
-    when_text = phoenix_clock(when)
+    when_text = when_label or phoenix_clock(when)
     subject = f"Calibration {event}: {when_text}"
     body = (
         f"<p>{html.escape(sentence)}</p>"

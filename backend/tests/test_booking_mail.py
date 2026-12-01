@@ -189,6 +189,12 @@ def test_job_updated_lists_old_and_new_and_skips_untouched_fields():
     assert "/portal/jobs/abcd1234-rest" in message["html"]
     assert "Date and time" not in message["html"]
     assert shop_change_rows(before, before) == []
+    windowed = {
+        **before,
+        "arrival_window_label": "8:00–12:00",
+        "scheduled_start": (WHEN + timedelta(minutes=40)).isoformat(),
+    }
+    assert "Date and time" not in [label for label, _old, _new in shop_change_rows(before | {"arrival_window_label": "8:00–12:00"}, windowed)]
 
 
 def test_job_cancelled_confirmation_names_the_job():
@@ -213,6 +219,55 @@ def test_job_cancelled_confirmation_names_the_job():
     assert "$125.00" in message["html"]
     assert "ABCD1234" in message["html"]
     assert "/portal/jobs/abcd1234-rest" in message["html"]
+    promised = job_cancelled_email(
+        to="shop@glass.example",
+        reply_to="caleb@thecalibrationcrew.us",
+        when=WHEN,
+        window_end=WHEN + timedelta(hours=4),
+        vehicle="2022 Honda Civic",
+        address="Gilbert, AZ",
+        calibration="Static ADAS Calibration",
+        price=125,
+        reference="ABCD1234",
+        portal_url="https://www.thecalibrationcrew.us/portal/jobs/abcd1234-rest",
+        around="8:20 AM",
+    )
+    assert "around 8:20 AM" in promised["html"]
+    assert "12:00 PM" in promised["html"]
+
+
+def test_a_booked_window_replaces_the_exact_minute():
+    owner = owner_alert_email(
+        to="caleb@thecalibrationcrew.us",
+        reply_to="caleb@thecalibrationcrew.us",
+        when=EARLY,
+        shop_name="Preferred Glass",
+        vehicle="2022 Honda Civic",
+        address="Surprise, AZ",
+        calibration="Static ADAS Calibration",
+        price=125,
+        pending=False,
+        same_day=True,
+        approve_url="https://www.thecalibrationcrew.us/owner-action/approve-token",
+        decline_url="https://www.thecalibrationcrew.us/owner-action/decline-token",
+        when_label="8:00–12:00",
+    )
+    assert "8:00–12:00" in owner["html"]
+    assert "7:00 AM" not in owner["html"]
+    shop = shop_event_email(
+        to="shop@glass.example",
+        reply_to="caleb@thecalibrationcrew.us",
+        event="approved",
+        when=EARLY,
+        vehicle="2022 Honda Civic",
+        address="Gilbert, AZ",
+        calibration="Static ADAS Calibration",
+        price=125,
+        when_label="8:00–12:00 (around 8:20 AM)",
+    )
+    assert "8:00–12:00" in shop["html"]
+    assert "around 8:20 AM" in shop["html"]
+    assert "7:00 AM" not in shop["html"]
 
 
 def test_phone_numbers_must_look_like_a_us_phone():

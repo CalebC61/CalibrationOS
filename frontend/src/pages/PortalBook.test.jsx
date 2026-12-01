@@ -20,6 +20,23 @@ jest.mock("../lib/api", () => ({
 import PortalBook from "./PortalBook";
 import { portalApi } from "../lib/portalApi";
 
+const morningWindow = {
+  id: "08-12",
+  label: "8:00–12:00",
+  start: "2026-11-18T15:00:00Z",
+  end: "2026-11-18T19:00:00Z",
+  estimated_arrival: "2026-11-18T16:00:00Z",
+  requires_approval: false,
+};
+const afternoonWindow = {
+  id: "13-17",
+  label: "1:00–5:00",
+  start: "2026-11-18T20:00:00Z",
+  end: "2026-11-19T00:00:00Z",
+  estimated_arrival: "2026-11-18T21:00:00Z",
+  requires_approval: false,
+};
+
 const shop = {
   name: "Jarvis Glass",
   address: "100 W Main, Gilbert, AZ",
@@ -41,7 +58,7 @@ beforeEach(() => {
   portalApi.post.mockImplementation((url) => {
     if (String(url).includes("/geocode")) return Promise.resolve({ data: { in_metro: true } });
     if (String(url).includes("/portal/availability")) {
-      return Promise.resolve({ data: { slots: [{ start: "2026-11-18T16:00:00Z", requires_approval: false }] } });
+      return Promise.resolve({ data: { windows: [morningWindow] } });
     }
     return Promise.resolve({ data: {} });
   });
@@ -105,7 +122,7 @@ test("a changed address is checked while typing, before the field loses focus", 
   expect(portalApi.post).toHaveBeenCalledWith("/geocode", { address: "200 Other St, Mesa, AZ" });
 
   fireEvent.change(screen.getByTestId("b-date"), { target: { value: "2026-11-18" } });
-  fireEvent.click(await screen.findByTestId("b-slot-2026-11-18T16:00:00Z"));
+  fireEvent.click(await screen.findByTestId("b-window-08-12"));
   expect(screen.getByTestId("b-next")).not.toBeDisabled();
 });
 
@@ -161,8 +178,8 @@ test("picking a place reloads times when a date is already set", async () => {
   portalApi.post.mockImplementation((url, body) => {
     if (String(url).includes("/geocode")) return Promise.resolve({ data: { in_metro: true } });
     if (String(url).includes("/portal/availability")) {
-      const start = body?.job_address === street ? "2026-11-18T18:00:00Z" : "2026-11-18T16:00:00Z";
-      return Promise.resolve({ data: { slots: [{ start, requires_approval: false }] } });
+      const windowForAddress = body?.job_address === street ? afternoonWindow : morningWindow;
+      return Promise.resolve({ data: { windows: [windowForAddress] } });
     }
     return Promise.resolve({ data: {} });
   });
@@ -194,13 +211,13 @@ test("picking a place reloads times when a date is already set", async () => {
   const address = await screen.findByTestId("b-addr");
   await waitFor(() => expect(address.getAttribute("data-address-mode")).toBe("places"));
   fireEvent.change(screen.getByTestId("b-date"), { target: { value: "2026-11-18" } });
-  expect(await screen.findByTestId("b-slot-2026-11-18T16:00:00Z")).toBeInTheDocument();
+  expect(await screen.findByTestId("b-window-08-12")).toBeInTheDocument();
 
   fireEvent.change(address, { target: { value: "200 Other" } });
   fireEvent.click(await screen.findByRole("option"));
 
-  expect(await screen.findByTestId("b-slot-2026-11-18T18:00:00Z")).toBeInTheDocument();
-  expect(screen.queryByTestId("b-slot-2026-11-18T16:00:00Z")).not.toBeInTheDocument();
+  expect(await screen.findByTestId("b-window-13-17")).toBeInTheDocument();
+  expect(screen.queryByTestId("b-window-08-12")).not.toBeInTheDocument();
   expect(screen.getByTestId("b-date")).toHaveValue("2026-11-18");
   expect(portalApi.post).toHaveBeenCalledWith("/portal/availability", {
     job_address: street,
@@ -226,7 +243,7 @@ test("a redo of a past job is optional and is sent with that job", async () => {
   });
   portalApi.post.mockImplementation((url) => {
     if (String(url).includes("/portal/availability")) {
-      return Promise.resolve({ data: { slots: [{ start: "2026-11-18T16:00:00Z", requires_approval: false }] } });
+      return Promise.resolve({ data: { windows: [morningWindow] } });
     }
     if (String(url).includes("/portal/book")) {
       return Promise.resolve({ data: {
@@ -242,7 +259,7 @@ test("a redo of a past job is optional and is sent with that job", async () => {
 
   render(<PortalBook />);
   fireEvent.change(await screen.findByTestId("b-date"), { target: { value: "2026-11-18" } });
-  fireEvent.click(await screen.findByTestId("b-slot-2026-11-18T16:00:00Z"));
+  fireEvent.click(await screen.findByTestId("b-window-08-12"));
   fireEvent.click(screen.getByTestId("b-next"));
 
   const choice = screen.getByTestId("warranty-redo");
@@ -285,7 +302,7 @@ test("a redo past 30 days asks before it books and does not book on cancel", asy
 
   render(<PortalBook />);
   fireEvent.change(await screen.findByTestId("b-date"), { target: { value: "2026-11-18" } });
-  fireEvent.click(await screen.findByTestId("b-slot-2026-11-18T16:00:00Z"));
+  fireEvent.click(await screen.findByTestId("b-window-08-12"));
   fireEvent.click(screen.getByTestId("b-next"));
   fireEvent.click(screen.getByTestId("warranty-redo"));
   fireEvent.change(await screen.findByTestId("warranty-of"), { target: { value: "old-1" } });
@@ -325,7 +342,7 @@ test("picking a business suggestion confirms the street when geocoding the typed
       });
     }
     if (String(url).includes("/portal/availability")) {
-      return Promise.resolve({ data: { slots: [{ start: "2026-11-18T16:00:00Z", requires_approval: false }] } });
+      return Promise.resolve({ data: { windows: [morningWindow] } });
     }
     return Promise.resolve({ data: {} });
   });
@@ -473,7 +490,7 @@ test("a date set on the input element loads that day", async () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  expect(await screen.findByTestId("b-slot-2026-11-18T16:00:00Z")).toBeInTheDocument();
+  expect(await screen.findByTestId("b-window-08-12")).toBeInTheDocument();
   expect(input).toHaveValue("2026-11-18");
   expect(portalApi.post).toHaveBeenCalledWith("/portal/availability", expect.objectContaining({
     date: "2026-11-18",
@@ -503,7 +520,7 @@ test("a past-date message clears once a later valid date has slots", async () =>
           pastResponses.push(resolve);
         });
       }
-      return Promise.resolve({ data: { slots: [{ start: "2026-11-18T16:00:00Z", requires_approval: false }] } });
+      return Promise.resolve({ data: { windows: [morningWindow] } });
     }
     return Promise.resolve({ data: {} });
   });
@@ -518,37 +535,77 @@ test("a past-date message clears once a later valid date has slots", async () =>
 
   fireEvent.change(input, { target: { value: "2026-11-18" } });
   expect(screen.queryByText("That date is in the past.")).not.toBeInTheDocument();
-  expect(await screen.findByTestId("b-slot-2026-11-18T16:00:00Z")).toBeInTheDocument();
+  expect(await screen.findByTestId("b-window-08-12")).toBeInTheDocument();
 
   fireEvent.change(input, { target: { value: "2020-01-01" } });
   fireEvent.change(input, { target: { value: "2026-11-18" } });
-  expect(await screen.findByTestId("b-slot-2026-11-18T16:00:00Z")).toBeInTheDocument();
+  expect(await screen.findByTestId("b-window-08-12")).toBeInTheDocument();
   await act(async () => {
     pastResponses.shift()({ data: { slots: [], message: "That date is in the past." } });
   });
   expect(screen.queryByText("That date is in the past.")).not.toBeInTheDocument();
-  expect(screen.getByTestId("b-slot-2026-11-18T16:00:00Z")).toBeInTheDocument();
+  expect(screen.getByTestId("b-window-08-12")).toBeInTheDocument();
   expect(screen.getByTestId("b-next")).toBeDisabled();
 });
 
 test("a shop still sees pending approval, the warranty redo, and invoice me", async () => {
   portalApi.post.mockImplementation((url) => {
     if (String(url).includes("/portal/availability")) {
-      return Promise.resolve({ data: { slots: [{ start: "2026-11-18T14:00:00Z", requires_approval: true }] } });
+      return Promise.resolve({ data: { windows: [{ ...morningWindow, requires_approval: true }] } });
     }
     return Promise.resolve({ data: {} });
   });
   render(<PortalBook />);
   fireEvent.change(await screen.findByTestId("b-date"), { target: { value: "2026-11-18" } });
-  const slot = await screen.findByTestId("b-slot-2026-11-18T14:00:00Z");
+  const slot = await screen.findByTestId("b-window-08-12");
   expect(slot).toHaveTextContent("Pending approval");
   fireEvent.click(slot);
   fireEvent.click(screen.getByTestId("b-next"));
-  expect(screen.getByTestId("approval-note")).toHaveTextContent("This time is held until the owner approves it.");
+  expect(screen.getByTestId("approval-note")).toHaveTextContent("This window is held until the owner approves it.");
   expect(screen.getByTestId("invoice-instead")).toBeInTheDocument();
   expect(screen.getByText("Please invoice me instead")).toBeInTheDocument();
   expect(screen.getByTestId("warranty-redo")).toBeInTheDocument();
-  expect(screen.getByTestId("b-next")).toHaveTextContent("Request this time");
+  expect(screen.getByTestId("b-next")).toHaveTextContent("Request this window");
   expect(screen.queryByTestId("owner-custom-time")).not.toBeInTheDocument();
   expect(screen.queryByTestId("owner-shop")).not.toBeInTheDocument();
+});
+
+test("a shop books an arrival window and does not see exact times", async () => {
+  portalApi.post.mockImplementation((url) => {
+    if (String(url).includes("/portal/availability")) {
+      return Promise.resolve({ data: { windows: [morningWindow, afternoonWindow] } });
+    }
+    if (String(url).includes("/portal/book")) {
+      return Promise.resolve({ data: {
+        job_id: "new-1",
+        booking_reference: "ABCD1234",
+        status: "booked",
+        price: 125,
+        arrival_window_id: "08-12",
+        arrival_window_label: "8:00–12:00",
+        estimated_arrival: "2026-11-18T16:00:00Z",
+      } });
+    }
+    return Promise.resolve({ data: {} });
+  });
+  render(<PortalBook />);
+  fireEvent.change(await screen.findByTestId("b-date"), { target: { value: "2026-11-18" } });
+  expect(await screen.findByTestId("b-window-08-12")).toHaveTextContent("8:00–12:00");
+  expect(screen.getByTestId("b-window-08-12")).toHaveTextContent("Around");
+  expect(screen.getByTestId("b-window-13-17")).toBeInTheDocument();
+  expect(screen.queryByTestId("b-window-10-14")).not.toBeInTheDocument();
+  expect(screen.queryByText("Available times")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("b-window-08-12"));
+  fireEvent.click(screen.getByTestId("b-next"));
+  expect(screen.getByText(/8:00–12:00/)).toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("b-ln"), { target: { value: "Ng" } });
+  fireEvent.change(screen.getByTestId("b-make"), { target: { value: "Honda" } });
+  fireEvent.change(screen.getByTestId("b-model"), { target: { value: "Civic" } });
+  fireEvent.click(screen.getByTestId("b-next"));
+  await waitFor(() => expect(portalApi.post).toHaveBeenCalledWith("/portal/book", expect.objectContaining({
+    arrival_window_id: "08-12",
+    scheduled_start: "2026-11-18T16:00:00Z",
+  })));
+  expect(await screen.findByTestId("portal-confirm-window")).toHaveTextContent("8:00–12:00");
+  expect(screen.getByTestId("portal-confirm-window")).toHaveTextContent("around");
 });

@@ -857,6 +857,9 @@ function JobCard({ job, index, onStatus, onComplete, onPayment, onCharge, onOuts
         </div>
         <div style={{ textAlign: "right" }}>
           <div className="font-display" style={{ fontSize: 18, fontWeight: 700 }}>{formatTime(job.scheduled_start)}</div>
+          {job.arrival_window_label && (
+            <div className="muted" style={{ fontSize: 12 }} data-testid={`job-window-${job.id}`}>{job.arrival_window_label}</div>
+          )}
           <div className="muted" style={{ fontSize: 12 }}>{job.drive_time_minutes} min drive</div>
           {job.status === "requested" && job.extra_drive_minutes != null && (
             <div className="muted" style={{ fontSize: 12, marginTop: 4, maxWidth: 180 }}>

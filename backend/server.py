@@ -154,8 +154,8 @@ from address_pin import (
 )
 from booking_mail import (
     booking_confirmation_email, job_cancelled_email, job_updated_email, mail_route,
-    normalize_us_phone, owner_alert_email, owner_needs_alert, shop_change_rows,
-    shop_emails_enabled, shop_event_email,
+    normalize_us_phone, owner_alert_email, owner_needs_alert, phoenix_clock,
+    shop_change_rows, shop_emails_enabled, shop_event_email,
 )
 from error_alerts import (
     CLIENT_ERROR_IP_LIMIT, CLIENT_ERROR_MAX_BYTES, CLIENT_ERROR_WINDOW_SECONDS,
@@ -180,6 +180,11 @@ from routing import (
 from scheduling import (
     BUFFER_MINUTES, DURATION_MINUTES, annotated_drive_queries, block_minutes, candidate_slots,
     insertion_cost, placement_error, round_up, slot_touching_queries,
+)
+from windows import (
+    is_window_job, other_stop_payload, pad_afternoon_minutes, pair_queries, plan_is_stale,
+    planning_stops, route_fingerprint, sequence_assignments, sequence_stops, window_bounds,
+    window_by_id, window_offers,
 )
 from route_cost import (
     ESSENTIALS, PRO, apply_rush, cache_ttl_seconds, collapse_queries, default_drive_settings,
@@ -1382,7 +1387,8 @@ class BookingIn(BaseModel):
     # Older portal screens sent this. It is ignored. The shop comes from the login.
     booking_token: Optional[str] = None
     job_address: str
-    scheduled_start: str  # ISO datetime
+    scheduled_start: str  # ISO datetime. A window booking still sends the window start.
+    arrival_window_id: Optional[str] = None
     customer_last_name: str
     customer_first_name: Optional[str] = Field(default=None, max_length=80)
     notes: Optional[str] = Field(default=None, max_length=4000)
@@ -2236,6 +2242,34 @@ async def closed_day_message(day: date) -> str | None:
     return closure_message(day, await load_days_off())
 
 
+def _window_label(job: dict) -> str:
+    return str(job.get("arrival_window_label") or "").strip()
+
+
+def _around_clock(job: dict) -> str:
+    """Phoenix clock of the guessed arrival. Empty when the job has no time."""
+    raw = job.get("estimated_arrival") or job.get("scheduled_start")
+    if not raw:
+        return ""
+    return phoenix_clock(_job_when({"scheduled_start": raw}))
+
+
+def _shop_when_label(job: dict) -> str | None:
+    """Booked window plus the guessed arrival. Exact jobs stay a clock."""
+    label = _window_label(job)
+    if not label:
+        return None
+    clock = _around_clock(job)
+    if clock:
+        return f"{label} (around {clock})"
+    return label
+
+
+def _owner_when_label(job: dict) -> str | None:
+    """The window the shop booked. The owner does not get only the guessed minute."""
+    return _window_label(job) or None
+
+
 def _job_when(job: dict) -> datetime:
     raw = str(job.get("scheduled_start") or "")
     try:
@@ -2332,11 +2366,13 @@ async def email_shop_confirmation(job: dict, shop: dict | None):
     job_id = str(job.get("id") or "")
     if await _confirmation_already_sent(job_id):
         return None
+    promise_start = job.get("arrival_window_start") or job.get("scheduled_start")
+    promise_end = job.get("arrival_window_end") or job.get("scheduled_end")
     message = booking_confirmation_email(
         to=_shop_email(job, shop) or "",
         reply_to=SEED_OWNER_EMAIL,
-        when=_job_when(job),
-        window_end=job.get("scheduled_end"),
+        when=_job_when({"scheduled_start": promise_start}),
+        window_end=promise_end,
         vehicle=_vehicle_line(job),
         address=job.get("job_address") or "",
         calibration=job.get("calibration_label") or job.get("calibration_type") or "",
@@ -2403,6 +2439,7 @@ async def email_owner_alert(job: dict, shop: dict | None, pending: bool, same_da
         same_day=same_day,
         approve_url=f"{PUBLIC_SITE_URL}/owner-action/{approve['token']}",
         decline_url=f"{PUBLIC_SITE_URL}/owner-action/{decline['token']}",
+        when_label=_owner_when_label(job),
     )
     message["meta"] = {"job_id": job.get("id")}
     return await _send_booking_message(message, audience="owner")
@@ -2418,6 +2455,7 @@ async def email_shop_event(job: dict, shop: dict | None, event: str):
         address=job.get("job_address") or "",
         calibration=job.get("calibration_label") or "",
         price=job.get("price") or 0,
+        when_label=_shop_when_label(job),
     )
     message["meta"] = {"job_id": job.get("id"), "event": event}
     return await _send_booking_message(message, audience="shop")
@@ -2602,6 +2640,377 @@ async def compute_available_slots(zone_key: str, day: date, job_lat: float, job_
     return slots, message, "addon" if kind == "same_day" else "standard"
 
 
+def _point_list(*points) -> list:
+    cleaned = []
+    for point in points:
+        if not point or point[0] is None or point[1] is None:
+            continue
+        cleaned.append((float(point[0]), float(point[1])))
+    return cleaned
+
+
+def _depart_origin(tech, day, now, clocks, kind):
+    """When the technician may leave, where that leg starts, and home."""
+    home = _tech_home(tech)
+    if kind == "same_day":
+        depart = now if now > clocks["earliest_public"] else clocks["earliest_public"]
+        anchor = _live_anchor(tech, now)
+        if anchor is not None:
+            return depart, (float(anchor["job_lat"]), float(anchor["job_lng"])), home, anchor
+        return depart, home, home, None
+    depart = clocks.get("earliest_home_departure") or clocks["day_start"]
+    return depart, home, home, None
+
+
+async def _cached_pair_drive(tech, day, points, depart, now):
+    """Minutes for each pair at one departure. Uses the existing cache and budget.
+
+    The solver asks for drive time many times. Every ask uses this same
+    departure, so a pair is one cache lookup and not a new Routes call per order.
+    """
+    home = _tech_home(tech)
+    settings = await load_drive_settings()
+    mode = routing_mode(day, now, settings["pro_cutoff"])
+    same_day = request_kind(day, now) == "same_day"
+    drive = await _drive_lookup(
+        pair_queries(points, depart), mode=mode, same_day=same_day, home=home,
+        appointment_day=day, settings=settings,
+    )
+
+    def stable(origin, dest, when=None):
+        minutes = drive(origin, dest, depart)
+        if when is None:
+            return minutes
+        return pad_afternoon_minutes(minutes, when)
+
+    return stable
+
+
+def _window_decision(offer, *, kind, had_route, policy):
+    base = offer["base"]
+    plan = offer["plan"]
+    extra = 0
+    later = 0
+    if base is not None and had_route:
+        extra = max(0, int(plan["drive_minutes"]) - int(base["drive_minutes"]))
+        later = max(0, int(round((plan["finish"] - base["finish"]).total_seconds() / 60)))
+    decision = slot_decision(
+        band="standard", kind=kind, had_route=had_route,
+        extra=extra, later=later, policy=policy, allow_outside=False,
+    )
+    if decision is None:
+        return None
+    decision["extra_drive_minutes"] = extra if had_route else None
+    decision["later_finish_minutes"] = later if had_route else None
+    return decision
+
+
+async def _window_context(tech, day, jobs, new_point, now):
+    """Solver inputs for one address. Does not walk the 15-minute grid."""
+    now = now or now_utc()
+    kind = request_kind(day, now)
+    schedule = tech_schedule(tech)
+    clocks = _clocks_for(day, schedule, now, "advance" if kind == "past" else kind)
+    depart, origin, home, anchor = _depart_origin(tech, day, now, clocks, kind if kind != "past" else "advance")
+    solver, prefix = planning_stops(jobs, depart)
+    points = _point_list(origin, home, *[stop["point"] for stop in solver], new_point)
+    drive = await _cached_pair_drive(tech, day, points, depart, now)
+    return {
+        "kind": kind,
+        "policy": policy_from_tech(tech),
+        "schedule": schedule,
+        "depart": depart,
+        "origin": origin,
+        "home": home,
+        "anchor": anchor,
+        "solver": solver,
+        "prefix": prefix,
+        "drive": drive,
+        "had_route": bool(solver) or anchor is not None,
+    }
+
+
+async def compute_available_windows(day: date, job_lat: float, job_lng: float, tech: dict = None, now: datetime = None):
+    """The three shop windows that can still be reached on this day.
+
+    A window is omitted when the new job cannot arrive inside it without
+    breaking another job's window or exact time. Returns (windows, message).
+    """
+    now = now or now_utc()
+    kind = request_kind(day, now)
+    if kind == "past":
+        return [], "That date is in the past."
+    policy = policy_from_tech(tech)
+    if kind == "same_day":
+        closed = same_day_closed_message(now, policy)
+        if closed:
+            return [], closed
+    jobs = []
+    if tech and tech.get("id"):
+        jobs = await _route_jobs(tech["id"], day)
+    ctx = await _window_context(tech, day, jobs, (job_lat, job_lng), now)
+    offers = window_offers(
+        day=day,
+        existing=ctx["solver"],
+        new_point=(job_lat, job_lng),
+        new_duration=ctx["schedule"]["job_duration_minutes"],
+        origin=ctx["origin"],
+        drive=ctx["drive"],
+        depart_at=ctx["depart"],
+        buffer=ctx["schedule"]["buffer_minutes"],
+        end_at=ctx["home"],
+    )
+    rows = []
+    for offer in offers:
+        decided = _window_decision(
+            offer, kind=ctx["kind"], had_route=ctx["had_route"], policy=ctx["policy"],
+        )
+        if decided is None:
+            continue
+        rows.append({
+            "id": offer["id"],
+            "label": offer["label"],
+            "start": iso(offer["start"]),
+            "end": iso(offer["end"]),
+            "estimated_arrival": iso(offer["estimated_arrival"]),
+            "requires_approval": decided["requires_approval"],
+            "drive_time_minutes": offer["leg_minutes"],
+        })
+    message = None
+    if not rows:
+        message = "No arrival windows left that fit that day."
+    return rows, message
+
+
+async def _window_booking_plan(tech, day, spec, new_point, jobs, now, *, skip_same_day_cutoff: bool = False, duration: int | None = None) -> dict:
+    """Recheck one chosen window. Raises 400 when it does not fit.
+
+    `skip_same_day_cutoff` is for an edit that keeps the same window. The
+    1:00 PM cutoff still blocks a new same-day booking.
+    """
+    now = now or now_utc()
+    kind = request_kind(day, now)
+    if kind == "past":
+        raise HTTPException(400, "That date is in the past.")
+    policy = policy_from_tech(tech)
+    if kind == "same_day" and not skip_same_day_cutoff:
+        closed = same_day_closed_message(now, policy)
+        if closed:
+            raise HTTPException(400, closed)
+    ctx = await _window_context(tech, day, jobs, new_point, now)
+    used = ctx["schedule"]["job_duration_minutes"] if duration is None else int(duration)
+    offers = window_offers(
+        day=day,
+        existing=ctx["solver"],
+        new_point=new_point,
+        new_duration=used,
+        origin=ctx["origin"],
+        drive=ctx["drive"],
+        depart_at=ctx["depart"],
+        buffer=ctx["schedule"]["buffer_minutes"],
+        end_at=ctx["home"],
+    )
+    offer = next((item for item in offers if item["id"] == spec["id"]), None)
+    if offer is None:
+        raise HTTPException(400, "That arrival window doesn't fit this day's route.")
+    decided = _window_decision(
+        offer, kind=ctx["kind"], had_route=ctx["had_route"], policy=ctx["policy"],
+    )
+    if decided is None:
+        raise HTTPException(400, "That arrival window doesn't fit this day's route.")
+    decided["eta"] = offer["estimated_arrival"]
+    decided["duration_minutes"] = used
+    decided["booking_kind"] = "addon" if ctx["kind"] == "same_day" else "standard"
+    decided["drive_time_minutes"] = offer["leg_minutes"]
+    decided["window_start"], decided["window_end"] = window_bounds(day, spec)
+    decided["window_label"] = spec["label"]
+    return decided
+
+
+def _iso_value(value):
+    if isinstance(value, datetime):
+        return iso(value)
+    return value
+
+
+async def _load_day_jobs(day: date) -> list:
+    store = getattr(db, "jobs", None)
+    if store is None:
+        return []
+    start, end = business_day_bounds(day)
+    try:
+        return await store.find({
+            "scheduled_start": {"$gte": iso(start), "$lt": iso(end)},
+            "status": {"$nin": ["cancelled", "declined"]},
+        }, {"_id": 0}).to_list(500)
+    except Exception as exc:
+        logger.warning("day jobs unreadable: %s", exc)
+        return []
+
+
+# One lock per technician and Phoenix day. Render runs a single instance, so
+# this is the booking lock. asyncio.Lock is not reentrant: the holder calls
+# _resequence_group, and _resequence_day is the wrapper that acquires it.
+_day_locks: dict[tuple[str, str], asyncio.Lock] = {}
+_day_locks_guard = asyncio.Lock()
+
+
+async def _day_lock(tech_id, day: date) -> asyncio.Lock:
+    key = (str(tech_id or ""), day.isoformat())
+    async with _day_locks_guard:
+        lock = _day_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _day_locks[key] = lock
+        return lock
+
+
+_UNSOLVED_RETRY = timedelta(minutes=15)
+_unsolved_recent: dict[tuple[str, str, str], datetime] = {}
+
+
+def _unsolved_is_quiet(tech_id, day: date, fingerprint: str, now: datetime) -> bool:
+    """True when this same day already failed less than 15 minutes ago."""
+    last = _unsolved_recent.get((str(tech_id or ""), day.isoformat(), fingerprint))
+    if last is None:
+        return False
+    current = _clock_instant(now)
+    return current is not None and current - last < _UNSOLVED_RETRY
+
+
+def _remember_unsolved(tech_id, day: date, fingerprint: str, now: datetime) -> None:
+    current = _clock_instant(now)
+    if current is None:
+        return
+    cutoff = current - _UNSOLVED_RETRY
+    for key, seen in list(_unsolved_recent.items()):
+        if seen < cutoff:
+            _unsolved_recent.pop(key, None)
+    _unsolved_recent[(str(tech_id or ""), day.isoformat(), fingerprint)] = current
+
+
+def _note_unsolved_route(tech_id, day: date, stops: int) -> None:
+    """The day could not be ordered. Leave the old stamp so a later read retries.
+
+    The note names the technician, the date, and how many stops. It does not
+    include a job id or a coordinate. The caller skips this when the same
+    fingerprint already failed within 15 minutes.
+    """
+    logger.warning("[ROUTE] no order for technician %s on %s (%s stops)", tech_id, day.isoformat(), stops)
+    schedule_error_alert(prepare_server_alert(
+        method="INTERNAL",
+        path="/route-plan",
+        exc=RuntimeError(f"no order for {day.isoformat()} ({stops} stops)"),
+        traceback_text="",
+    ))
+
+
+def _clock_instant(value):
+    if isinstance(value, datetime):
+        moment = value
+    else:
+        try:
+            moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _arrival_inside_window(job: dict) -> bool:
+    if not is_window_job(job):
+        return True
+    eta = _clock_instant(job.get("estimated_arrival") or job.get("scheduled_start"))
+    start = _clock_instant(job.get("arrival_window_start"))
+    end = _clock_instant(job.get("arrival_window_end"))
+    if eta is None or start is None or end is None:
+        return False
+    return start <= eta <= end
+
+
+async def _resequence_group(day: date, tech_id, group: list, now: datetime) -> bool:
+    """Order one technician's day. Caller holds that day's lock.
+
+    False means the solver found no order. The jobs keep their previous stamp
+    so the next read tries again.
+    """
+    if not any(is_window_job(job) for job in group):
+        return True
+    tech = None
+    if tech_id:
+        tech = await db.technicians.find_one({"id": tech_id}, {"_id": 0, "password_hash": 0})
+    if tech is None:
+        tech = await db.technicians.find_one({"role": "owner"}, {"_id": 0, "password_hash": 0})
+    schedule = tech_schedule(tech)
+    kind = request_kind(day, now)
+    clocks = _clocks_for(day, schedule, now, kind)
+    depart, origin, home, _anchor = _depart_origin(tech, day, now, clocks, kind)
+    solver, prefix = planning_stops(group, depart)
+    fingerprint = route_fingerprint(group)
+    if not plan_is_stale(group, day=day, now=now, fingerprint=fingerprint):
+        return True
+    if _unsolved_is_quiet(tech_id, day, fingerprint, now):
+        return False
+    points = _point_list(origin, home, *[stop["point"] for stop in solver])
+    drive = await _cached_pair_drive(tech, day, points, depart, now)
+    plan = sequence_stops(
+        solver, origin=origin, drive=drive, depart_at=depart,
+        buffer=schedule["buffer_minutes"], end_at=home,
+    )
+    if plan is None:
+        _remember_unsolved(tech_id, day, fingerprint, now)
+        _note_unsolved_route(tech_id, day, len(solver))
+        return False
+    stamp = iso(now)
+    assignments = sequence_assignments(group, solver, prefix, plan)
+    seen = set()
+    for row in assignments:
+        seen.add(row["id"])
+        fields = {key: _iso_value(value) for key, value in row["fields"].items()}
+        fields["route_fingerprint"] = fingerprint
+        fields["route_plan_at"] = stamp
+        job = row["job"]
+        changed = {key: value for key, value in fields.items() if job.get(key) != value}
+        if not changed:
+            continue
+        await db.jobs.update_one({"id": row["id"]}, {"$set": changed})
+        job.update(changed)
+    for job in group:
+        job_id = str(job.get("id"))
+        if job_id in seen:
+            continue
+        if job.get("route_fingerprint") == fingerprint and job.get("route_plan_at") == stamp:
+            continue
+        fields = {"route_fingerprint": fingerprint, "route_plan_at": stamp}
+        await db.jobs.update_one({"id": job_id}, {"$set": fields})
+        job.update(fields)
+    return True
+
+
+async def _resequence_day(day: date, jobs: list, now: datetime = None) -> list:
+    """Order window jobs for the day. Exact clocks are left where they are.
+
+    Runs when a job is added and again the night before and the morning of,
+    once each. Drive times come from the pair cache, under the existing budget.
+    """
+    now = now or now_utc()
+    if not any(is_window_job(job) and job.get("status") not in ("cancelled", "declined") for job in jobs):
+        return jobs
+    if request_kind(day, now) == "past":
+        return jobs
+    groups = {}
+    for job in jobs:
+        if job.get("status") in ("cancelled", "declined"):
+            continue
+        groups.setdefault(job.get("technician_id"), []).append(job)
+    for tech_id, group in groups.items():
+        lock = await _day_lock(tech_id, day)
+        async with lock:
+            await _resequence_group(day, tech_id, group, now)
+    return jobs
+
+
 async def _arrival_plan(tech, day, start: datetime, new_point: tuple, jobs: list, *, allow_outside: bool, now: datetime = None, duration: int | None = None, skip_same_day_cutoff: bool = False) -> dict:
     """Server-side recheck for a book or an edit. Raises 400 when the time does not fit.
 
@@ -2635,7 +3044,7 @@ async def _pin_for_job(shop: dict, address: str) -> dict:
         raise HTTPException(400, str(exc))
 
 
-async def _availability_for_shop(shop: dict | None, query: AvailabilityIn):
+async def _availability_for_shop(shop: dict | None, query: AvailabilityIn, offer: str = "slots"):
     if not shop:
         raise HTTPException(404, "Shop not found")
     if shop.get("status") == "suspended":
@@ -2671,6 +3080,26 @@ async def _availability_for_shop(shop: dict | None, query: AvailabilityIn):
     # One technician covers every in-valley address. Extra technicians split by home base.
     # Today uses the stricter same-day limits. A later date stays on the advance rules.
     tech = await _assigned_tech(geo["lat"], geo["lng"])
+    if offer == "windows":
+        windows, window_message = await compute_available_windows(
+            day, geo["lat"], geo["lng"], tech=tech, now=now,
+        )
+        # The previous app shell reads `slots`. A shop that still has that
+        # shell cached (the field-app service worker) gets the old list too.
+        slots, slot_message, _kind = await compute_available_slots(
+            zone, day, geo["lat"], geo["lng"], tech=tech, now=now,
+        )
+        payload = {
+            "zone": zone, "in_metro": True, "slots": slots, "windows": windows,
+            "job_lat": geo["lat"], "job_lng": geo["lng"],
+            "technician_id": tech.get("id") if tech else None,
+            "technician_name": tech.get("name") if tech else None,
+        }
+        if not windows and window_message:
+            payload["message"] = window_message
+        elif not slots and slot_message:
+            payload["message"] = slot_message
+        return payload
     slots, closed_message, _kind = await compute_available_slots(
         zone, day, geo["lat"], geo["lng"], tech=tech, now=now,
     )
@@ -2683,6 +3112,19 @@ async def _availability_for_shop(shop: dict | None, query: AvailabilityIn):
     if not slots and closed_message:
         payload["message"] = closed_message
     return payload
+
+async def _withdraw_unplaced_job(job_id: str, vehicle_id: str | None) -> None:
+    """The day no longer has room. The job is removed so it cannot overlap."""
+    logger.warning("[ROUTE] booking %s did not fit after the day was ordered; it was removed", job_id)
+    jobs = db.jobs
+    if hasattr(jobs, "delete_one"):
+        await jobs.delete_one({"id": job_id})
+    else:
+        await jobs.update_one({"id": job_id}, {"$set": {"status": "cancelled"}})
+    vehicles = getattr(db, "vehicles", None)
+    if vehicles is not None and vehicle_id and hasattr(vehicles, "delete_one"):
+        await vehicles.delete_one({"id": vehicle_id})
+
 
 async def _book_job(shop: dict | None, data: BookingIn):
     """Create a job for this shop. The caller has already proved who they are."""
@@ -2724,105 +3166,137 @@ async def _book_job(shop: dict | None, data: BookingIn):
     closed = await closed_day_message(route_day)
     if closed:
         raise HTTPException(400, closed)
-    route_jobs = await _route_jobs(tech.get("id"), route_day) if tech and tech.get("id") else []
-    plan = await _arrival_plan(
-        tech, route_day, start_dt, (geo["lat"], geo["lng"]), route_jobs,
-        allow_outside=False, now=now,
-    )
-    end_dt = start_dt + timedelta(minutes=plan["duration_minutes"])
-
-    # Sequence follows this technician's day, not an East/West zone.
-    day_start, day_end = business_day_bounds(route_day)
+    window_spec = None
+    if data.arrival_window_id:
+        window_spec = window_by_id(str(data.arrival_window_id).strip())
+        if window_spec is None:
+            raise HTTPException(400, "Pick an arrival window: 8:00–12:00, 10:00–2:00, or 1:00–5:00.")
     tech_id = tech.get("id") if tech else None
+    # Check, insert, and resequence share one lock so two shops cannot take
+    # the last seat in a window at the same time.
+    lock = await _day_lock(tech_id, route_day)
+    async with lock:
+        route_jobs = await _route_jobs(tech_id, route_day) if tech_id else []
+        if window_spec:
+            plan = await _window_booking_plan(
+                tech, route_day, window_spec, (geo["lat"], geo["lng"]), route_jobs, now,
+            )
+            start_dt = plan["eta"]
+            end_dt = start_dt + timedelta(minutes=plan["duration_minutes"])
+        else:
+            plan = await _arrival_plan(
+                tech, route_day, start_dt, (geo["lat"], geo["lng"]), route_jobs,
+                allow_outside=False, now=now,
+            )
+            end_dt = start_dt + timedelta(minutes=plan["duration_minutes"])
 
-    # Find owner technician (alerts still go to the owner, not a hired tech)
-    owner = await db.technicians.find_one({"role": "owner"})
+        # Sequence follows this technician's day, not an East/West zone.
+        day_start, day_end = business_day_bounds(route_day)
 
-    customer = job_customer_fields(notes=data.notes, customer_first_name=data.customer_first_name)
+        # Find owner technician (alerts still go to the owner, not a hired tech)
+        owner = await db.technicians.find_one({"role": "owner"})
 
-    # Create vehicle
-    vehicle = {
-        "id": gen_id(), "year": data.year, "make": data.make, "model": data.model,
-        "trim": data.trim, "vin": data.vin, "adas_system": data.adas_system,
-        "shop_id": shop["id"], "customer_last_name": data.customer_last_name,
-        "customer_first_name": customer["customer_first_name"],
-        "created_at": iso(now_utc()),
-    }
-    await db.vehicles.insert_one(vehicle.copy())
+        customer = job_customer_fields(notes=data.notes, customer_first_name=data.customer_first_name)
 
-    # Wholesale for this shop and calibration. The $30 trip fee is added later, on its own.
-    # A warranty redo inside 30 Phoenix days replaces that price with $0.
-    price = shop_price_for(shop, data.calibration_type)
-    warranty_fields = {}
-    if warranty_original:
-        warranty_fields = priced_warranty(warranty_original, start_dt, price)
-        price = warranty_fields["price"]
+        # Create vehicle
+        vehicle = {
+            "id": gen_id(), "year": data.year, "make": data.make, "model": data.model,
+            "trim": data.trim, "vin": data.vin, "adas_system": data.adas_system,
+            "shop_id": shop["id"], "customer_last_name": data.customer_last_name,
+            "customer_first_name": customer["customer_first_name"],
+            "created_at": iso(now_utc()),
+        }
+        await db.vehicles.insert_one(vehicle.copy())
 
-    # Sequence is this technician's jobs that Phoenix day, on either side of the valley.
-    seq_query = {
-        "scheduled_start": {"$gte": iso(day_start), "$lt": iso(day_end)},
-        "status": {"$nin": ["cancelled", "declined"]},
-    }
-    if tech_id:
-        seq_query["technician_id"] = tech_id
-    seq_count = await db.jobs.count_documents(seq_query)
+        # Wholesale for this shop and calibration. The $30 trip fee is added later, on its own.
+        # A warranty redo inside 30 Phoenix days replaces that price with $0.
+        price = shop_price_for(shop, data.calibration_type)
+        warranty_fields = {}
+        if warranty_original:
+            warranty_fields = priced_warranty(warranty_original, start_dt, price)
+            price = warranty_fields["price"]
 
-    job = {
-        "id": gen_id(),
-        "shop_id": shop["id"],
-        "shop_name": shop["name"],  # denormalized for fast reads
-        "vehicle_id": vehicle["id"],
-        "technician_id": tech_id or (owner["id"] if owner else None),
-        "technician_name": (tech or owner or {}).get("name"),
-        "technician_color": (tech or {}).get("color") or "#FF5F1F",
-        "zone": zone,
-        "calibration_type": data.calibration_type,
-        "calibration_label": STANDARD_PRICING[data.calibration_type]["label"],
-        "scheduled_start": iso(start_dt),
-        "scheduled_end": iso(end_dt),
-        "duration_minutes": plan["duration_minutes"],
-        "job_address": data.job_address,
-        "job_lat": geo["lat"], "job_lng": geo["lng"],
-        "geocode_source": "google" if geo.get("source") in (None, "google") else geo.get("source"),
-        "status": plan["status"],
-        "booking_kind": plan["booking_kind"],
-        "approval_reason": plan["approval_reason"],
-        "extra_drive_minutes": plan["extra_drive_minutes"],
-        "later_finish_minutes": plan["later_finish_minutes"],
-        "drive_time_minutes": plan["drive_time_minutes"],
-        "actual_arrival": None, "actual_completion": None,
-        "result": None, "notes": customer["notes"],
-        "price": price,
-        "calibration_price": price,
-        "payment_mode": INVOICE_MODE if data.invoice_instead else CHARGE_MODE,
-        "invoice_id": None, "invoice_status": "pending",
-        "google_calendar_event_id": None,
-        "sequence_order": seq_count + 1,
-        "notification_phone": data.notification_phone or shop.get("contact_phone"),
-        "notification_email": data.notification_email or shop.get("contact_email"),
-        "customer_last_name": data.customer_last_name,
-        "customer_first_name": customer["customer_first_name"],
-        "vehicle_year": data.year, "vehicle_make": data.make, "vehicle_model": data.model, "vehicle_vin": data.vin,
-        "created_at": iso(now_utc()), "updated_at": iso(now_utc()),
-    }
-    job.update(warranty_fields)
-    await db.jobs.insert_one(job.copy())
+        # Sequence is this technician's jobs that Phoenix day, on either side of the valley.
+        seq_query = {
+            "scheduled_start": {"$gte": iso(day_start), "$lt": iso(day_end)},
+            "status": {"$nin": ["cancelled", "declined"]},
+        }
+        if tech_id:
+            seq_query["technician_id"] = tech_id
+        seq_count = await db.jobs.count_documents(seq_query)
 
-    pending = job["status"] == "requested"
-    shop_mail = None if pending else await email_shop_confirmation(job, shop)
-    same_day = job.get("booking_kind") == "addon" or business_date(start_dt) == business_date(now)
-    if owner_needs_alert(start_dt, job.get("booking_kind") or "", now):
-        await email_owner_alert(job, shop, pending=pending, same_day=same_day)
+        job = {
+            "id": gen_id(),
+            "shop_id": shop["id"],
+            "shop_name": shop["name"],  # denormalized for fast reads
+            "vehicle_id": vehicle["id"],
+            "technician_id": tech_id or (owner["id"] if owner else None),
+            "technician_name": (tech or owner or {}).get("name"),
+            "technician_color": (tech or {}).get("color") or "#FF5F1F",
+            "zone": zone,
+            "calibration_type": data.calibration_type,
+            "calibration_label": STANDARD_PRICING[data.calibration_type]["label"],
+            "scheduled_start": iso(start_dt),
+            "scheduled_end": iso(end_dt),
+            "duration_minutes": plan["duration_minutes"],
+            "job_address": data.job_address,
+            "job_lat": geo["lat"], "job_lng": geo["lng"],
+            "geocode_source": "google" if geo.get("source") in (None, "google") else geo.get("source"),
+            "status": plan["status"],
+            "booking_kind": plan["booking_kind"],
+            "approval_reason": plan["approval_reason"],
+            "extra_drive_minutes": plan["extra_drive_minutes"],
+            "later_finish_minutes": plan["later_finish_minutes"],
+            "drive_time_minutes": plan["drive_time_minutes"],
+            "actual_arrival": None, "actual_completion": None,
+            "result": None, "notes": customer["notes"],
+            "price": price,
+            "calibration_price": price,
+            "payment_mode": INVOICE_MODE if data.invoice_instead else CHARGE_MODE,
+            "invoice_id": None, "invoice_status": "pending",
+            "google_calendar_event_id": None,
+            "sequence_order": seq_count + 1,
+            "notification_phone": data.notification_phone or shop.get("contact_phone"),
+            "notification_email": data.notification_email or shop.get("contact_email"),
+            "customer_last_name": data.customer_last_name,
+            "customer_first_name": customer["customer_first_name"],
+            "vehicle_year": data.year, "vehicle_make": data.make, "vehicle_model": data.model, "vehicle_vin": data.vin,
+            "created_at": iso(now_utc()), "updated_at": iso(now_utc()),
+        }
+        if window_spec:
+            job["arrival_window_id"] = window_spec["id"]
+            job["arrival_window_label"] = window_spec["label"]
+            job["arrival_window_start"] = iso(plan["window_start"])
+            job["arrival_window_end"] = iso(plan["window_end"])
+            job["estimated_arrival"] = iso(start_dt)
+        job.update(warranty_fields)
+        await db.jobs.insert_one(job.copy())
+
+        placed = True
+        if tech_id:
+            placed = await _resequence_group(
+                route_day, tech_id, await _route_jobs(tech_id, route_day), now,
+            )
+        stored = await db.jobs.find_one({"id": job["id"]}, {"_id": 0}) or job
+        if window_spec and (not placed or not _arrival_inside_window(stored)):
+            await _withdraw_unplaced_job(job["id"], vehicle["id"])
+            raise HTTPException(409, "That arrival window doesn't fit this day's route.")
+
+    pending = stored["status"] == "requested"
+    shop_mail = None if pending else await email_shop_confirmation(stored, shop)
+    same_day = stored.get("booking_kind") == "addon" or business_date(start_dt) == business_date(now)
+    if owner_needs_alert(start_dt, stored.get("booking_kind") or "", now):
+        await email_owner_alert(stored, shop, pending=pending, same_day=same_day)
 
     if owner:
         await db.new_booking_alerts.insert_one({
             "id": gen_id(),
-            "job_id": job["id"],
+            "job_id": stored["id"],
             "owner_id": owner["id"],
             "created_at": iso(now_utc()),
             "seen_at": None,
             "shop_name": shop["name"],
-            "scheduled_start": job["scheduled_start"],
+            "scheduled_start": stored["scheduled_start"],
             "zone": zone,
             "vehicle": f"{data.year} {data.make} {data.model}",
             "price": price,
@@ -2830,13 +3304,16 @@ async def _book_job(shop: dict | None, data: BookingIn):
 
     return {
         "job_id": job["id"], "booking_reference": job["id"][:8].upper(),
-        "scheduled_start": job["scheduled_start"], "zone": zone, "price": price,
+        "scheduled_start": stored.get("scheduled_start"), "zone": zone, "price": price,
         "status": job["status"],
         "requires_approval": pending,
         "shop_email_delivered": bool(shop_mail and shop_mail.get("delivered")),
         "warranty_of_job_id": job.get("warranty_of_job_id"),
         "warranty_eligible": job.get("warranty_eligible"),
         "warranty_label": job.get("warranty_label"),
+        "arrival_window_id": stored.get("arrival_window_id"),
+        "arrival_window_label": stored.get("arrival_window_label"),
+        "estimated_arrival": stored.get("estimated_arrival"),
     }
 
 async def _job_for_portal_shop(su: dict, job_id: str) -> tuple:
@@ -2849,7 +3326,9 @@ async def _job_for_portal_shop(su: dict, job_id: str) -> tuple:
 @api.post("/portal/availability")
 async def portal_availability(query: AvailabilityIn, su=Depends(get_current_shop_user)):
     shop = await db.shops.find_one({"id": su["shop_id"]})
-    return await _availability_for_shop(shop, query)
+    result = await _availability_for_shop(shop, query, offer="windows")
+    result.setdefault("windows", [])
+    return result
 
 @api.post("/shops/{shop_id}/availability")
 async def owner_availability(shop_id: str, query: AvailabilityIn, tech=Depends(require_owner)):
@@ -3030,6 +3509,7 @@ async def list_jobs(
         d = business_date()
     hidden = ["declined"] if include_cancelled else ["cancelled", "declined"]
     jobs = await _jobs_for_phoenix_day(d, hidden)
+    await _resequence_day(d, jobs)
     return annotate_at_risk(jobs)
 
 @api.get("/jobs/{job_id}")
@@ -3153,17 +3633,20 @@ async def _email_shop_job_updated(before: dict, after: dict, shop: dict) -> None
 
 async def _email_shop_job_cancelled(job: dict, shop: dict) -> None:
     job_id = str(job.get("id") or "")
+    promise_start = job.get("arrival_window_start") or job.get("scheduled_start")
+    promise_end = job.get("arrival_window_end") or job.get("scheduled_end")
     message = job_cancelled_email(
         to=_shop_email(job, shop) or "",
         reply_to=SEED_OWNER_EMAIL,
-        when=_job_when(job),
-        window_end=job.get("scheduled_end"),
+        when=_job_when({"scheduled_start": promise_start}),
+        window_end=promise_end,
         vehicle=_vehicle_line(job),
         address=job.get("job_address") or "",
         calibration=job.get("calibration_label") or job.get("calibration_type") or "",
         price=job.get("price") or 0,
         reference=job_id[:8].upper(),
         portal_url=_portal_job_url(job_id),
+        around=_around_clock(job) if _window_label(job) else None,
     )
     message["meta"] = {"job_id": job.get("id")}
     await _send_booking_message(message, audience="shop")
@@ -3230,13 +3713,21 @@ async def _apply_job_edit(job: dict, fields: dict, who: dict) -> dict:
             fields["price"] = price
             fields["calibration_price"] = price
     if "scheduled_start" in fields:
-        new_start = datetime.fromisoformat(fields["scheduled_start"])
-        if new_start.tzinfo is None:
-            new_start = new_start.replace(tzinfo=timezone.utc)
-        if values_differ(job.get("scheduled_start"), fields["scheduled_start"]):
-            fields["scheduled_end"] = shift_scheduled_end(job, new_start).isoformat()
-        else:
+        # The edit form sends the clock it loaded. That is not a new time, even
+        # when a resequence has since moved scheduled_start away from the
+        # arrival the shop was shown.
+        echoed = any(
+            not values_differ(job.get(key), fields["scheduled_start"])
+            for key in ("scheduled_start", "estimated_arrival")
+            if job.get(key)
+        )
+        if echoed:
             fields.pop("scheduled_start", None)
+        else:
+            new_start = datetime.fromisoformat(str(fields["scheduled_start"]).replace("Z", "+00:00"))
+            if new_start.tzinfo is None:
+                new_start = new_start.replace(tzinfo=timezone.utc)
+            fields["scheduled_end"] = shift_scheduled_end(job, new_start).isoformat()
     await _overlay_warranty(job, fields)
     changed = changed_keys(job, fields)
     if not changed:
@@ -3268,15 +3759,31 @@ async def _apply_job_edit(job: dict, fields: dict, who: dict) -> dict:
         if person is None:
             person = await _assigned_tech(merged.get("job_lat"), merged.get("job_lng"))
         siblings = await _route_jobs(person["id"], business_date(start), ignore_job_id=job.get("id")) if person else []
-        plan = await _arrival_plan(
-            person, business_date(start), start,
-            (merged.get("job_lat"), merged.get("job_lng")),
-            siblings, allow_outside=(who.get("kind") == "owner"),
-            duration=block_minutes(merged),
-            skip_same_day_cutoff=(
-                who.get("kind") == "shop" and "scheduled_start" not in changed
-            ),
-        )
+        # A window job keeps its promise. Moving the address rechecks that
+        # window. The exact-time check would freeze the old ETA and refuse a
+        # move the window can still absorb. Changing the clock clears the
+        # window below and uses the exact check.
+        keep_window = is_window_job(job) and "scheduled_start" not in changed
+        if keep_window and request_kind(business_date(start), now_utc()) != "past":
+            spec = window_by_id(str(job.get("arrival_window_id") or ""))
+            if spec is None:
+                raise HTTPException(400, "That arrival window doesn't fit this day's route.")
+            plan = await _window_booking_plan(
+                person, business_date(start), spec,
+                (merged.get("job_lat"), merged.get("job_lng")),
+                siblings, now_utc(), skip_same_day_cutoff=True,
+                duration=block_minutes(merged),
+            )
+        else:
+            plan = await _arrival_plan(
+                person, business_date(start), start,
+                (merged.get("job_lat"), merged.get("job_lng")),
+                siblings, allow_outside=(who.get("kind") == "owner"),
+                duration=block_minutes(merged),
+                skip_same_day_cutoff=(
+                    who.get("kind") == "shop" and "scheduled_start" not in changed
+                ),
+            )
         if job.get("status") in ("booked", "requested"):
             if plan["status"] != job.get("status") or plan.get("approval_reason") != job.get("approval_reason"):
                 fields["status"] = plan["status"]
@@ -3285,6 +3792,13 @@ async def _apply_job_edit(job: dict, fields: dict, who: dict) -> dict:
                 fields["extra_drive_minutes"] = plan["extra_drive_minutes"]
                 fields["later_finish_minutes"] = plan["later_finish_minutes"]
                 fields["drive_time_minutes"] = plan["drive_time_minutes"]
+        changed = changed_keys(job, fields)
+    if "scheduled_start" in changed and is_window_job(job):
+        for key in (
+            "arrival_window_id", "arrival_window_start", "arrival_window_end",
+            "arrival_window_label", "estimated_arrival", "route_fingerprint",
+        ):
+            fields[key] = None
         changed = changed_keys(job, fields)
     now = iso(now_utc())
     entry = {"at": now, "who": who, "fields": changed}
@@ -3300,6 +3814,12 @@ async def _apply_job_edit(job: dict, fields: dict, who: dict) -> dict:
     if vehicle_updates and job.get("vehicle_id"):
         await db.vehicles.update_one({"id": job["vehicle_id"]}, {"$set": vehicle_updates})
     fresh = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+    days = {business_date(_job_when(job))}
+    if fresh and fresh.get("scheduled_start"):
+        days.add(business_date(_job_when(fresh)))
+    for day in days:
+        await _resequence_day(day, await _load_day_jobs(day))
+    fresh = await db.jobs.find_one({"id": job["id"]}, {"_id": 0}) or fresh
     return fresh
 
 @api.patch("/jobs/{job_id}")
@@ -4100,6 +4620,7 @@ async def reschedule_job(job_id: str, body: RescheduleIn, tech=Depends(require_o
     closed = await closed_day_message(business_date(new_start))
     if closed:
         raise HTTPException(400, closed)
+    previous_day = business_date(_job_when(job))
     z = ZONES[job["zone"]]
     new_end = new_start + timedelta(minutes=z["slot_minutes"])
     fields = {"scheduled_start": iso(new_start)}
@@ -4111,6 +4632,16 @@ async def reschedule_job(job_id: str, body: RescheduleIn, tech=Depends(require_o
         "rescheduled_at": iso(now_utc()),
         "updated_at": iso(now_utc()),
     }
+    if is_window_job(job):
+        # The owner's clock is an exact arrival from here on. The window is cleared.
+        update.update({
+            "arrival_window_id": None,
+            "arrival_window_start": None,
+            "arrival_window_end": None,
+            "arrival_window_label": None,
+            "estimated_arrival": None,
+            "route_fingerprint": None,
+        })
     for key in (
         "price", "calibration_price", "trip_fee", "trip_fee_kind", "outside_service_area",
         "warranty_eligible", "warranty_label", "warranty_original_completed_on", "warranty_skip_reason",
@@ -4118,6 +4649,8 @@ async def reschedule_job(job_id: str, body: RescheduleIn, tech=Depends(require_o
         if key in fields:
             update[key] = fields[key]
     await db.jobs.update_one({"id": job_id}, {"$set": update})
+    for day in {previous_day, business_date(new_start)}:
+        await _resequence_day(day, await _load_day_jobs(day))
     fresh = await db.jobs.find_one({"id": job_id}, {"_id": 0})
     await email_shop_event(fresh, await _shop_for_job(fresh), "rescheduled")
     return fresh
@@ -6062,11 +6595,19 @@ async def _apply_setup_intent_succeeded(raw) -> None:
             raise
         logger.warning("[STRIPE] setup_intent.succeeded ignored: %s", exc.detail)
 
+def _for_portal(job: dict) -> dict:
+    """A shop copy. The route hash and its stamp stay on the job, off the wire."""
+    return {
+        key: value for key, value in job.items()
+        if key not in ("route_fingerprint", "route_plan_at")
+    }
+
+
 @api.get("/portal/jobs")
 async def portal_jobs(su=Depends(get_current_shop_user)):
     """List ALL of this shop's jobs."""
     jobs = await db.jobs.find({"shop_id": su["shop_id"]}, {"_id": 0}).sort("scheduled_start", -1).to_list(500)
-    return annotate_at_risk(jobs)
+    return annotate_at_risk([_for_portal(job) for job in jobs])
 
 @api.get("/portal/jobs/{job_id}")
 async def portal_job_detail(job_id: str, su=Depends(get_current_shop_user)):
@@ -6074,7 +6615,7 @@ async def portal_job_detail(job_id: str, su=Depends(get_current_shop_user)):
     if not job:
         raise HTTPException(404, "Job not found")
     docs = await db.documents.find({"job_id": job_id}, {"_id": 0, "data_b64": 0}).to_list(50)
-    return {"job": job, "documents": docs}
+    return {"job": _for_portal(job), "documents": docs}
 
 @api.get("/portal/jobs/{job_id}/documents/{doc_id}/download")
 async def portal_document_download(job_id: str, doc_id: str, su=Depends(get_current_shop_user)):
@@ -6100,11 +6641,7 @@ def _other_stop(job: dict, route_order: int) -> dict:
     The shop day view shows the time window only. Coordinates, the shop, the
     customer, the vehicle, the address, and the job id are left off.
     """
-    return {
-        "route_order": route_order,
-        "arrival_start": job.get("scheduled_start"),
-        "arrival_end": job.get("scheduled_end"),
-    }
+    return other_stop_payload(job, route_order)
 
 
 @api.get("/portal/day-map")
@@ -6123,12 +6660,14 @@ async def portal_day_map(date_str: Optional[str] = None, su=Depends(get_current_
         "scheduled_start": {"$gte": iso(day_start), "$lt": iso(day_end)},
         "status": {"$nin": ["cancelled", "declined"]},
     }, {"_id": 0}).to_list(500)
+    await _resequence_day(d, jobs)
     jobs.sort(key=_route_sort_key)
     own, others = [], []
     for route_order, job in enumerate(jobs, start=1):
         if job.get("shop_id") == su["shop_id"]:
-            job["route_order"] = route_order
-            own.append(job)
+            shown = _for_portal(job)
+            shown["route_order"] = route_order
+            own.append(shown)
         else:
             others.append(_other_stop(job, route_order))
     return {"own": annotate_at_risk(own), "others": others, "date": d.isoformat()}
@@ -6630,6 +7169,40 @@ async def _late_fee_loop():
         await asyncio.sleep(60 * 60)
 
 
+async def run_scheduled_replans(now: datetime | None = None) -> list:
+    """Replan today from 5:00 AM and tomorrow from 5:00 PM, America/Phoenix.
+
+    plan_is_stale makes each of those fire once. The same per-day lock a
+    booking holds wraps the resequence.
+    """
+    now = now or now_utc()
+    local = now.astimezone(BUSINESS_TZ)
+    today = business_date(now)
+    days = []
+    if local.time() >= time(5, 0):
+        days.append(today)
+    if local.time() >= time(17, 0):
+        days.append(today + timedelta(days=1))
+    planned = []
+    for day in days:
+        jobs = await _load_day_jobs(day)
+        if not jobs:
+            continue
+        await _resequence_day(day, jobs, now)
+        planned.append(day.isoformat())
+    return planned
+
+
+async def _window_replan_loop():
+    await asyncio.sleep(30)
+    while True:
+        try:
+            await run_scheduled_replans()
+        except Exception:
+            logger.exception("[ROUTE] scheduled replan failed")
+        await asyncio.sleep(60)
+
+
 async def backfill_shop_cards() -> int:
     """Copy each billing user's card onto the shop once. Safe to run on every boot."""
     shops_col = getattr(db, "shops", None)
@@ -6748,6 +7321,7 @@ async def startup():
     except Exception:
         logger.exception("[BILLING] card backfill failed")
     asyncio.create_task(_late_fee_loop())
+    asyncio.create_task(_window_replan_loop())
     try:
         await ensure_indexes()
     except Exception:
