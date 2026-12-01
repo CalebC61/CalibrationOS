@@ -3,6 +3,7 @@
 Pure functions. The FastAPI routes in server.py call these so a shop cannot be
 saved, or a new shop cannot book, on rules the tests do not also enforce.
 """
+import html
 import re
 import time
 from datetime import date, datetime, timezone
@@ -34,6 +35,17 @@ GEOCODE_LIMIT_MESSAGE = "Too many address lookups. Wait an hour and try again."
 CONTACT_ATTEMPT_LIMIT = 5
 CONTACT_WINDOW_SECONDS = 60 * 60
 CONTACT_LIMIT_MESSAGE = "Too many messages from this network. Wait an hour and try again, or call the office."
+# Public forms that geocode or email the office. Counted per network.
+SHOP_REQUEST_ATTEMPT_LIMIT = 8
+SHOP_REQUEST_WINDOW_SECONDS = SIGNUP_WINDOW_SECONDS
+SHOP_REQUEST_LIMIT_MESSAGE = (
+    "Too many shop requests from this network. Wait an hour and try again, or call the office."
+)
+INVITE_REQUEST_ATTEMPT_LIMIT = 5
+INVITE_REQUEST_WINDOW_SECONDS = SIGNUP_WINDOW_SECONDS
+INVITE_REQUEST_LIMIT_MESSAGE = (
+    "Too many new-link requests from this network. Wait an hour and try again, or call the office."
+)
 PASSWORD_MIN_LENGTH = 8
 PASSWORD_RULE = "At least 8 characters."
 
@@ -294,13 +306,21 @@ def reset_rate_limits() -> None:
     _RATE_BUCKETS.clear()
 
 
-def rate_limit_exceeded(key: str, *, limit: int, window_seconds: int, now: Optional[float] = None) -> bool:
-    """True when this key is over the limit. An allowed call is recorded."""
+def rate_limit_exceeded(
+    key: str, *, limit: int, window_seconds: int, now: Optional[float] = None, record: bool = True,
+) -> bool:
+    """True when this key is over the limit.
+
+    An allowed call is recorded when record is true. Pass record=False to check
+    without counting, then record only the calls that should count.
+    """
     moment = time.monotonic() if now is None else now
     hits = [stamp for stamp in _RATE_BUCKETS.get(key, []) if moment - stamp < window_seconds]
     if len(hits) >= limit:
         _RATE_BUCKETS[key] = hits
         return True
+    if not record:
+        return False
     hits.append(moment)
     _RATE_BUCKETS[key] = hits
     return False
@@ -557,17 +577,24 @@ def booking_gate(shop: Optional[dict], shop_user: Optional[dict] = None, *, toda
     }
 
 
+def _html_text(value: Optional[str]) -> str:
+    """Text and quoted attributes. html.escape quote=True covers both."""
+    return html.escape(value or "", quote=True)
+
+
 def invite_email_html(shop_name: str, register_url: str) -> str:
+    name = _html_text(shop_name)
+    link = _html_text(register_url)
     return f"""
     <div style="font-family:Arial,sans-serif;background:#2A2E37;color:#f5f5f5;padding:32px;">
       <div style="max-width:560px;margin:0 auto;background:#343843;border-radius:12px;padding:28px;">
         <p style="letter-spacing:0.08em;color:#FF7E1E;font-weight:700;margin:0 0 12px;">THE CALIBRATION CREW</p>
-        <h1 style="font-size:22px;margin:0 0 12px;">{shop_name}, your shop account is ready to set up.</h1>
-        <p style="line-height:1.55;">Caleb set up {shop_name} on CalibrationOS. This link is for the shop contact. It expires in 14 days.</p>
+        <h1 style="font-size:22px;margin:0 0 12px;">{name}, your shop account is ready to set up.</h1>
+        <p style="line-height:1.55;">Caleb set up {name} on CalibrationOS. This link is for the shop contact. It expires in 14 days.</p>
         <p style="line-height:1.55;">You will choose a password, sign a short agreement, and save a card. After each calibration is finished, that card is charged, unless you asked us beforehand to invoice the job. An invoiced job has 7 days before a $25 late fee. Every job still gets an invoice as your proof of purchase.</p>
         <p style="line-height:1.55;">After setup, book from the shop portal. Log in with this email. There is no public booking link.</p>
         <p style="text-align:center;margin:28px 0;">
-          <a href="{register_url}" style="background:#FF5F1F;color:#0a0a0a;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:700;display:inline-block;">Set up your shop</a>
+          <a href="{link}" style="background:#FF5F1F;color:#0a0a0a;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:700;display:inline-block;">Set up your shop</a>
         </p>
         <p style="color:#B4B8C2;font-size:13px;">Questions? Reply to this email and it comes to Caleb.</p>
       </div>
@@ -576,15 +603,17 @@ def invite_email_html(shop_name: str, register_url: str) -> str:
 
 
 def welcome_email_html(shop_name: str, portal_url: str) -> str:
+    name = _html_text(shop_name)
+    link = _html_text(portal_url)
     return f"""
     <div style="font-family:Arial,sans-serif;background:#2A2E37;color:#f5f5f5;padding:32px;">
       <div style="max-width:560px;margin:0 auto;background:#343843;border-radius:12px;padding:28px;">
-        <h1 style="font-size:22px;margin:0 0 12px;">You're set, {shop_name}.</h1>
+        <h1 style="font-size:22px;margin:0 0 12px;">You're set, {name}.</h1>
         <p style="line-height:1.55;">Your agreement is signed and your card is saved. Log in to your shop portal to book a calibration. After each job is completed we charge that card, unless you asked to be invoiced. An invoiced job has 7 days, then a $25 late fee. You get an invoice for every job.</p>
         <p style="text-align:center;margin:28px 0;">
-          <a href="{portal_url}" style="background:#FF5F1F;color:#0a0a0a;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:700;display:inline-block;">Log in to book</a>
+          <a href="{link}" style="background:#FF5F1F;color:#0a0a0a;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:700;display:inline-block;">Log in to book</a>
         </p>
-        <p style="color:#B4B8C2;font-size:13px;word-break:break-all;">{portal_url}</p>
+        <p style="color:#B4B8C2;font-size:13px;word-break:break-all;">{link}</p>
       </div>
     </div>
     """

@@ -110,7 +110,7 @@ The code also has a Triple / Subaru price of $185 (`STANDARD_PRICING` in `backen
 
 ### 8. Save a card (Stripe)
 
-**Who sees what.** After register, the same page switches to "Save a card". Copy: "No charge today. The card is used after a job is completed, unless you asked to be invoiced." If the API returned a SetupIntent client secret, `frontend/src/components/CardSetup.jsx` mounts Stripe Payment Element. The button is "Save card". If there is no client secret and there is a Checkout URL, the button is "Continue in Stripe". A live publishable key (`pk_live_`) is refused on the page: "Use a pk_test_ key until you turn billing on." A missing publishable key says card setup needs test keys.
+**Who sees what.** After register, the same page switches to "Save a card". Copy: "No charge today. The card is used after a job is completed, unless you asked to be invoiced." If the API returned a SetupIntent client secret, `frontend/src/components/CardSetup.jsx` mounts Stripe Payment Element. The button is "Save card". If there is no client secret and there is a Checkout URL, the button is "Continue in Stripe". A live publishable key (`pk_live_`) is refused on the page unless `REACT_APP_ALLOW_LIVE_STRIPE` is true: "Use a pk_test_ key until you turn billing on." That flag stays unset. A missing publishable key says card setup needs test keys.
 
 **Do.** Enter the card in Stripe. Click Save card. Stripe.js calls `confirmSetup` with `redirect: "if_required"` and return URL `{origin}/portal/setup-return`. On success the page posts the payment method id.
 

@@ -169,6 +169,12 @@ def test_sorted_find_would_hide_shops_and_invites_but_the_owner_lists_do_not(mon
     stored = next(doc for doc in db.invites.docs if doc["shop_name"] == "TEST Jarvis Signup Shop")
     assert stored["token"] == token
 
+    created_shop = next(doc for doc in db.shops.docs if doc.get("name") == "TEST Jarvis Signup Shop")
+    assert created_shop["signup_source"] == "shop_request"
+    assert created_shop["wholesale_schedule"] == "standard"
+    assert created_shop["pricing_tier"] == "standard"
+    assert created_shop.get("second_location") is not True
+
     assert [shop.get("name") for shop in shops] == [
         None, "Preferred Auto Glass", "TEST Jarvis Signup Shop",
     ]
@@ -281,3 +287,45 @@ def test_owner_lists_page_past_the_old_caps(monkeypatch):
     assert "mail-0249" not in [row["id"] for row in older_mail["sent"]]
     assert held["total"] == 250
     assert held["emails"][0]["id"] == "held-0249"
+
+
+def test_approving_a_known_shop_name_does_not_copy_its_card_or_contact(monkeypatch):
+    from xero_invoice import contact_search_name, rate_schedule_name
+
+    db = _db(monkeypatch)
+    db.shop_requests.docs.append({
+        "id": "req-preferred",
+        "shop_name": "Preferred Auto Glass",
+        "contact_name": "Pat Stranger",
+        "mobile": "4805550199",
+        "email": "stranger@example.com",
+        "address": "9 W Main St, Gilbert, AZ",
+        "lat": 33.35,
+        "lng": -111.78,
+        "status": "pending",
+        "created_at": "2026-11-14T20:30:00+00:00",
+    })
+    db.shops.docs.append({
+        "id": "real-preferred",
+        "name": "Preferred Auto Glass",
+        "contact_email": "office@preferred.example",
+        "status": "active",
+    })
+
+    async def run():
+        return await server.approve_shop_request(
+            "req-preferred", tech={"id": "owner", "role": "owner"},
+        )
+
+    approved = asyncio.run(run())
+    shop = approved["shop"]
+    assert shop["signup_source"] == "shop_request"
+    assert shop["wholesale_schedule"] == "standard"
+    assert shop["pricing_tier"] == "standard"
+    assert shop["second_location"] is True
+    assert rate_schedule_name(shop) == "standard"
+    assert contact_search_name(shop) is None
+    assert server.shop_price_for(shop, "dynamic") == 125
+    stored = next(doc for doc in db.shops.docs if doc.get("signup_source") == "shop_request")
+    assert stored["second_location"] is True
+    assert contact_search_name(stored) is None

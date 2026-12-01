@@ -33,7 +33,9 @@ jest.mock("axios", () => {
 });
 
 jest.mock("@stripe/stripe-js", () => ({
-  loadStripe: jest.fn(() => Promise.resolve({})),
+  // A plain function, not jest.fn. CRA resets jest.fn implementations before each test,
+  // and this form is created during the test, after that reset.
+  loadStripe: () => Promise.resolve({}),
 }));
 
 jest.mock("@stripe/react-stripe-js", () => {

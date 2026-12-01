@@ -17,6 +17,16 @@ function phoenixStamp(iso) {
   });
 }
 
+function heldEmailDocument(body) {
+  const message = body || "";
+  return (
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+    + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">"
+    + "<style>html,body{margin:0;background:#2A2E37;}</style>"
+    + `</head><body>${message}</body></html>`
+  );
+}
+
 export default function EmailPreview({ bare = false }) {
   const [rows, setRows] = useState([]);
   const [meta, setMeta] = useState({ total: 0, page: 1, pageSize: PAGE_SIZE });
@@ -72,8 +82,23 @@ export default function EmailPreview({ bare = false }) {
                   </button>
                 </div>
                 {open && (
-                  <div style={{ marginTop: 12, fontSize: 14 }} data-testid={`email-preview-body-${row.id}`}
-                    dangerouslySetInnerHTML={{ __html: row.body || "" }} />
+                  <iframe
+                    title={`Held email to ${row.to || "recipient"}`}
+                    // No sandbox tokens: the message cannot run script or reach this page.
+                    sandbox=""
+                    srcDoc={heldEmailDocument(row.body)}
+                    referrerPolicy="no-referrer"
+                    data-testid={`email-preview-body-${row.id}`}
+                    style={{
+                      marginTop: 12,
+                      width: "100%",
+                      height: 600,
+                      border: 0,
+                      borderRadius: 12,
+                      background: "#2A2E37",
+                      display: "block",
+                    }}
+                  />
                 )}
               </article>
             );
