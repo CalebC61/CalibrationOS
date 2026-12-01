@@ -15,6 +15,8 @@ os.environ.setdefault("DB_NAME", "ci")
 import server  # noqa: E402
 from onboarding import (  # noqa: E402
     AGREEMENT_VERSION,
+    INVITE_REQUEST_ATTEMPT_LIMIT,
+    INVITE_REQUEST_LIMIT_MESSAGE,
     SIGNUP_ATTEMPT_LIMIT,
     reset_rate_limits,
     resolve_frontend_url,
@@ -159,6 +161,8 @@ def test_signup_creates_the_shop_user_agreement_and_jwt(monkeypatch):
     shop = db.shops.docs[0]
     user = db.shop_users.docs[0]
     assert shop["signup_source"] == "self_serve"
+    assert shop["pricing_tier"] == "standard"
+    assert shop["wholesale_schedule"] == "standard"
     assert shop["requires_billing_setup"] is True
     assert shop["status"] == "active"
     assert shop["address"] == ROUGH_PIN["formatted_address"]
@@ -173,6 +177,41 @@ def test_signup_creates_the_shop_user_agreement_and_jwt(monkeypatch):
     assert emails and emails[0]["kind"] == "shop_request"
     assert "Gilbert" in emails[0]["html"]
     assert "/requests" in emails[0]["html"]
+
+
+def test_self_serve_known_shop_name_stays_on_standard_and_does_not_match_xero(monkeypatch):
+    from xero_invoice import contact_search_name, rate_schedule_name
+
+    db, _emails = _install(monkeypatch)
+    db.shops.docs.append({
+        "id": "real-preferred",
+        "name": "Preferred Auto Glass",
+        "contact_email": "office@preferred.example",
+    })
+
+    async def run():
+        async with _client() as client:
+            return await client.post("/api/public/shops", json=_body(
+                shop_name="Preferred Auto Glass",
+                email="stranger@example.com",
+                contact_name="Pat Stranger",
+                second_location=True,
+            ))
+
+    response = asyncio.run(run())
+    assert response.status_code == 200, response.text
+    shop = next(doc for doc in db.shops.docs if doc.get("signup_source") == "self_serve")
+    assert shop["name"] == "Preferred Auto Glass"
+    assert shop["wholesale_schedule"] == "standard"
+    assert shop["pricing_tier"] == "standard"
+    assert shop["second_location"] is True
+    assert rate_schedule_name(shop) == "standard"
+    assert contact_search_name(shop) is None
+    assert server.shop_price_for(shop, "dynamic") == 125
+    assert server.shop_price_for(shop, "triple") == 185
+    real = next(doc for doc in db.shops.docs if doc["id"] == "real-preferred")
+    assert rate_schedule_name(real) == "preferred"
+    assert contact_search_name(real) == "Preferred Auto Glass"
 
 
 def test_duplicate_email_returns_409_and_points_at_login(monkeypatch):
@@ -325,6 +364,50 @@ def test_request_new_does_not_claim_mail_is_on_the_way_when_held(monkeypatch):
     assert created[-1]["register_url"].startswith("https://")
     assert "/portal/invite/" in created[-1]["register_url"]
     assert created[-1]["email_status"] == "held"
+
+
+def test_request_new_is_limited_per_network(monkeypatch):
+    db, _emails = _install(monkeypatch)
+    monkeypatch.setenv("SHOP_EMAILS_ENABLED", "false")
+    monkeypatch.delenv("TEST_EMAIL_ALLOWLIST", raising=False)
+    monkeypatch.setattr(server, "FRONTEND_URL", "")
+    db.shops.docs.append({"id": "shop-1", "name": "Jarvis Glass"})
+    db.invites.docs.append({
+        "id": "inv-1",
+        "token": "expired-token",
+        "shop_id": "shop-1",
+        "shop_name": "Jarvis Glass",
+        "recipient_email": "ada@jarvis.example",
+        "status": "pending",
+        "expires_at": "2000-01-01T00:00:00+00:00",
+    })
+
+    async def run():
+        async with _client() as client:
+            first = {"X-Forwarded-For": "203.0.113.70"}
+            codes = []
+            for _ in range(INVITE_REQUEST_ATTEMPT_LIMIT):
+                response = await client.post(
+                    "/api/public/invites/expired-token/request-new", headers=first,
+                )
+                codes.append(response.status_code)
+            locked = await client.post(
+                "/api/public/invites/expired-token/request-new", headers=first,
+            )
+            before_other = len(db.invites.docs)
+            other = await client.post(
+                "/api/public/invites/expired-token/request-new",
+                headers={"X-Forwarded-For": "203.0.113.71"},
+            )
+            return codes, locked, before_other, other
+
+    codes, locked, before_other, other = asyncio.run(run())
+    assert codes == [200] * INVITE_REQUEST_ATTEMPT_LIMIT
+    assert locked.status_code == 429
+    assert locked.json()["detail"] == INVITE_REQUEST_LIMIT_MESSAGE
+    assert before_other == 1 + INVITE_REQUEST_ATTEMPT_LIMIT
+    assert other.status_code == 200, other.text
+    assert len(db.invites.docs) == before_other + 1
 
 
 def test_shop_check_ok_does_not_create_a_shop(monkeypatch):

@@ -105,8 +105,10 @@ from onboarding import (
     CHARGE_ACCEPTANCE_TEXT, CONTACT_ATTEMPT_LIMIT, CONTACT_LIMIT_MESSAGE, CONTACT_WINDOW_SECONDS,
     FORGOT_ATTEMPT_LIMIT, FORGOT_LIMIT_MESSAGE, FORGOT_WINDOW_SECONDS,
     GEOCODE_ATTEMPT_LIMIT, GEOCODE_LIMIT_MESSAGE, GEOCODE_WINDOW_SECONDS,
+    INVITE_REQUEST_ATTEMPT_LIMIT, INVITE_REQUEST_LIMIT_MESSAGE, INVITE_REQUEST_WINDOW_SECONDS,
     LOGIN_ATTEMPT_LIMIT, LOGIN_LIMIT_MESSAGE, LOGIN_WINDOW_SECONDS,
-    PASSWORD_MIN_LENGTH, PASSWORD_RULE, SIGNUP_ATTEMPT_LIMIT,
+    PASSWORD_MIN_LENGTH, PASSWORD_RULE, SHOP_REQUEST_ATTEMPT_LIMIT,
+    SHOP_REQUEST_LIMIT_MESSAGE, SHOP_REQUEST_WINDOW_SECONDS, SIGNUP_ATTEMPT_LIMIT,
     SIGNUP_WINDOW_SECONDS, agreement_text,
     address_needs_confirmation, addresses_match, address_problem, app_link, billing_view,
     booking_gate, canonical_email, card_on_file_facts, duplicate_fields, invite_email_html, invite_register_url,
@@ -1551,12 +1553,10 @@ class AcceptChargeIn(BaseModel):
 # ---------- Auth routes ----------
 @api.post("/auth/login", response_model=TokenOut)
 async def login(data: LoginIn, request: Request):
-    _attempt_limited(
-        request, "staff-login", LOGIN_ATTEMPT_LIMIT, LOGIN_WINDOW_SECONDS,
-        LOGIN_LIMIT_MESSAGE, identity=data.email,
-    )
+    _login_blocked(request, "staff-login", data.email)
     tech = await db.technicians.find_one({"email": data.email.lower()})
     if not tech or not verify_password(data.password, tech.get("password_hash", "")):
+        _note_login_failure(request, "staff-login", data.email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not tech.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is disabled")
@@ -1925,6 +1925,7 @@ def shop_price_for(shop: dict, cal_type: str) -> float:
 
     auto follows the shop name (Real Fast, Preferred, custom, otherwise standard).
     An explicit wholesale_schedule of standard, realfast, preferred, or custom wins.
+    A public signup or shop request does not inherit Real Fast or Preferred by name.
     """
     standard = {key: float(value["price"]) for key, value in STANDARD_PRICING.items()}
     try:
@@ -2808,14 +2809,30 @@ async def owner_book_for_shop(shop_id: str, data: BookingIn, tech=Depends(requir
     shop = await db.shops.find_one({"id": shop_id})
     return await _book_job(shop, data)
 
+_SHOP_EDITABLE_STATUSES = frozenset({"booked", "requested"})
+_SHOP_EDIT_LOCKED = "This job can only be edited while it is booked or waiting for approval."
+
+
+def _refuse_locked_shop_edit(job: dict, who: dict) -> None:
+    """Shops can change a job only before anyone starts it. The owner still can."""
+    if who.get("kind") != "shop":
+        return
+    if job.get("status") in _SHOP_EDITABLE_STATUSES:
+        return
+    raise HTTPException(400, _SHOP_EDIT_LOCKED)
+
+
 @api.patch("/portal/jobs/{job_id}")
 async def portal_job_edit(job_id: str, body: JobEditIn, su=Depends(get_current_shop_user)):
     """This shop edits its own job. Price and zone stay owner-only.
 
     A real change emails the shop one update. Date, time, address, and service
-    are checked like a new booking. Owner edits use a different route.
+    are checked like a new booking. Once the job is driving, on site, complete,
+    cancelled, or declined, the shop cannot change it. Owner edits use a
+    different route and are not limited here.
     """
     shop, job = await _job_for_portal_shop(su, job_id)
+    _refuse_locked_shop_edit(job, {"kind": "shop", "id": shop["id"], "name": shop["name"]})
     raw = body.model_dump(exclude_unset=True)
     if "warranty_of_job_id" in raw:
         raise HTTPException(400, "Only the owner can change the warranty link.")
@@ -3120,8 +3137,10 @@ async def _apply_job_edit(job: dict, fields: dict, who: dict) -> dict:
     For a shop, a new date, time, address, or service is checked like a new
     booking. Arrivals before 8:00 AM, and same-day stops past the detour
     limits, become requested. Driving, on site, complete, cancelled, and
-    declined keep their status. The caller sends any mail.
+    declined keep their status, and a shop cannot edit them. The owner can.
+    The caller sends any mail.
     """
+    _refuse_locked_shop_edit(job, who)
     if "job_address" in fields and fields["job_address"] != (job.get("job_address") or ""):
         try:
             geo = await geocode_for_regeocode(fields["job_address"])
@@ -4885,7 +4904,11 @@ async def public_invite_lookup(token: str):
 
 
 @api.post("/public/invites/{token}/request-new")
-async def request_new_invite(token: str):
+async def request_new_invite(token: str, request: Request):
+    _attempt_limited(
+        request, "invite-request", INVITE_REQUEST_ATTEMPT_LIMIT, INVITE_REQUEST_WINDOW_SECONDS,
+        INVITE_REQUEST_LIMIT_MESSAGE,
+    )
     inv = await db.invites.find_one({"token": token})
     if not inv:
         raise HTTPException(404, "Invitation not found")
@@ -5277,12 +5300,10 @@ async def portal_stripe_setup_status(session_id: str, su=Depends(get_current_sho
 
 @api.post("/portal/auth/login")
 async def portal_login(body: ShopUserLoginIn, request: Request):
-    _attempt_limited(
-        request, "portal-login", LOGIN_ATTEMPT_LIMIT, LOGIN_WINDOW_SECONDS,
-        LOGIN_LIMIT_MESSAGE, identity=body.email,
-    )
+    _login_blocked(request, "portal-login", body.email)
     su = await db.shop_users.find_one({"email": body.email.lower()})
     if not su or not verify_password(body.password, su.get("password_hash", "")):
+        _note_login_failure(request, "portal-login", body.email)
         raise HTTPException(401, "Invalid email or password")
     if not su.get("is_active", True):
         raise HTTPException(403, "Account disabled")
@@ -5379,13 +5400,39 @@ def _attempt_limited(
     request: Request, kind: str, limit: int, window_seconds: int, message: str,
     identity: Optional[str] = None,
 ) -> None:
-    """The signup limiter, counted per network and, when it matters, per email."""
+    """Counted per network and, when it matters, per email. Every call counts."""
     ip = _client_ip(request) or "unknown"
     if rate_limit_exceeded(f"{kind}:ip:{ip}", limit=limit, window_seconds=window_seconds):
         raise HTTPException(status_code=429, detail=message)
     ident = (identity or "").strip().lower()
     if ident and rate_limit_exceeded(f"{kind}:id:{ident}", limit=limit, window_seconds=window_seconds):
         raise HTTPException(status_code=429, detail=message)
+
+
+def _login_bucket(request: Request, kind: str, email: str) -> str:
+    """Wrong passwords for this email from this network. Not the email alone."""
+    ip = _client_ip(request) or "unknown"
+    ident = (email or "").strip().lower()
+    return f"{kind}:{ip}:{ident}"
+
+
+def _login_blocked(request: Request, kind: str, email: str) -> None:
+    """Stop a network that already failed too often. Does not count this call."""
+    if rate_limit_exceeded(
+        _login_bucket(request, kind, email),
+        limit=LOGIN_ATTEMPT_LIMIT,
+        window_seconds=LOGIN_WINDOW_SECONDS,
+        record=False,
+    ):
+        raise HTTPException(status_code=429, detail=LOGIN_LIMIT_MESSAGE)
+
+
+def _note_login_failure(request: Request, kind: str, email: str) -> None:
+    rate_limit_exceeded(
+        _login_bucket(request, kind, email),
+        limit=LOGIN_ATTEMPT_LIMIT,
+        window_seconds=LOGIN_WINDOW_SECONDS,
+    )
 
 
 def _signup_limited(request: Request, kind: str, limit: int) -> None:
@@ -5573,6 +5620,7 @@ async def public_create_shop(body: PublicShopIn, request: Request):
         "place_id": body.place_id,
         "booking_link_token": secrets.token_hex(16),
         "pricing_tier": "standard",
+        "wholesale_schedule": "standard",
         "terms_signed_at": signed_at,
         "terms_signed_by": body.terms_signature.strip(),
         "requires_billing_setup": True,
@@ -5687,7 +5735,11 @@ async def public_contact(body: ContactIn, request: Request):
 
 
 @api.post("/public/shop-requests")
-async def create_shop_request(body: ShopRequestIn):
+async def create_shop_request(body: ShopRequestIn, request: Request):
+    _attempt_limited(
+        request, "shop-request", SHOP_REQUEST_ATTEMPT_LIMIT, SHOP_REQUEST_WINDOW_SECONDS,
+        SHOP_REQUEST_LIMIT_MESSAGE,
+    )
     if not (body.contact_name or "").strip():
         raise HTTPException(400, {"contact_name": "Contact name is required."})
     errors = shop_contact_errors(
@@ -5786,6 +5838,15 @@ async def approve_shop_request(request_id: str, tech=Depends(require_owner)):
         "in_metro": True, "fallback": False,
     }
     shop = _shop_document(data, geo)
+    # The owner approved an account, not another shop's card or Xero contact.
+    # A name already on file is a second location, so completion will not
+    # file the draft under that shop. The owner sets the card and the contact.
+    shop["pricing_tier"] = "standard"
+    shop["wholesale_schedule"] = "standard"
+    shop["signup_source"] = "shop_request"
+    shops, users = await _duplicate_lists()
+    if "name" in duplicate_fields(shop.get("name"), shop.get("contact_email"), shops, users):
+        shop["second_location"] = True
     await db.shops.insert_one(shop.copy())
     invite = await _issue_invite(shop, req["email"])
     await db.shop_requests.update_one({"id": request_id}, {"$set": {
@@ -6529,6 +6590,93 @@ async def backfill_shop_cards() -> int:
     return updated
 
 
+def _unique_string_index(collection: str, field: str) -> tuple:
+    """One row per string value. Rows missing the field are not in the index.
+
+    A partial filter keeps a blank or missing value from taking the single
+    null slot, which would make the index fail on ordinary incomplete rows.
+    """
+    return (
+        collection,
+        [(field, 1)],
+        {
+            "name": f"{collection}_{field}_unique",
+            "unique": True,
+            "partialFilterExpression": {field: {"$type": "string"}},
+        },
+    )
+
+
+def _query_index(collection: str, keys: list, name: str) -> tuple:
+    """A normal index. Not partial: a partial index used for a sorted find can omit rows."""
+    return (collection, keys, {"name": name})
+
+
+# Identity fields that a double submit can duplicate, plus the lookups the
+# board, the portal, and the scan reader do on every view. create_index is
+# idempotent when the same spec is already there.
+STARTUP_INDEXES = (
+    _unique_string_index("jobs", "id"),
+    _query_index("jobs", [("shop_id", 1), ("scheduled_start", 1)], "jobs_shop_day"),
+    _query_index("jobs", [("scheduled_start", 1)], "jobs_scheduled_start"),
+    _query_index("jobs", [("technician_id", 1), ("scheduled_start", 1)], "jobs_technician_day"),
+    _unique_string_index("shops", "id"),
+    _unique_string_index("shop_users", "id"),
+    _unique_string_index("shop_users", "email"),
+    _query_index("shop_users", [("shop_id", 1)], "shop_users_shop_id"),
+    _unique_string_index("invites", "id"),
+    _unique_string_index("invites", "token"),
+    _unique_string_index("job_invoices", "job_id"),
+    _unique_string_index("xero_invoices", "job_id"),
+    _unique_string_index("vehicles", "id"),
+    _unique_string_index("technicians", "id"),
+    _unique_string_index("technicians", "email"),
+    _unique_string_index("shop_requests", "id"),
+    _unique_string_index("password_resets", "id"),
+    _unique_string_index("password_resets", "token"),
+    _unique_string_index("owner_action_tokens", "id"),
+    _unique_string_index("new_booking_alerts", "id"),
+    _query_index(
+        "new_booking_alerts",
+        [("owner_id", 1), ("seen_at", 1), ("created_at", -1)],
+        "new_booking_alerts_unseen",
+    ),
+    _unique_string_index("documents", "id"),
+    _query_index("documents", [("job_id", 1), ("uploaded_at", -1)], "documents_job_uploaded"),
+    _unique_string_index("days_off", "key"),
+)
+
+
+async def ensure_indexes(database=None) -> list:
+    """Create indexes. One that cannot be built is logged, and boot continues.
+
+    Duplicate rows already in the database make a unique index fail. Those rows
+    are left as they are. The exception text is not logged: it can contain an
+    invite token, a reset token, or an email address.
+    """
+    database = db if database is None else database
+    failed = []
+    for collection_name, keys, options in STARTUP_INDEXES:
+        label = options.get("name") or collection_name
+        collection = getattr(database, collection_name, None)
+        create = getattr(collection, "create_index", None)
+        if not callable(create):
+            failed.append(label)
+            logger.error("[INDEX] %s was not created. %s has no create_index.", label, collection_name)
+            continue
+        try:
+            await create(keys, **options)
+        except Exception as exc:
+            failed.append(label)
+            logger.error(
+                "[INDEX] %s was not created (%s, code %s). Existing rows were left in place.",
+                label, type(exc).__name__, getattr(exc, "code", None),
+            )
+    if not failed:
+        logger.info("[INDEX] %s indexes are in place.", len(STARTUP_INDEXES))
+    return failed
+
+
 @app.on_event("startup")
 async def startup():
     security_self_check()
@@ -6539,6 +6687,10 @@ async def startup():
     except Exception:
         logger.exception("[BILLING] card backfill failed")
     asyncio.create_task(_late_fee_loop())
+    try:
+        await ensure_indexes()
+    except Exception:
+        logger.error("[INDEX] startup indexes stopped early. Boot is continuing.")
     # Essentials rows live up to 7 days. Pro rows set expires_at two hours out and the
     # reader ignores them after that. Drop the old 2-day cached_at TTL if it is still there,
     # because it would delete a 7-day row early. A conflicting drop is not fatal.

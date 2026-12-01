@@ -219,6 +219,32 @@ def test_preferred_and_real_fast_use_their_wholesale_cards():
         assert realfast.created[-1]["LineItems"][0]["UnitAmount"] == amount
 
 
+def test_self_serve_preferred_name_is_not_filed_under_preferred():
+    gateway = FakeXero(contacts=[{"Name": "Preferred Auto Glass", "ContactID": "CID-P"}])
+    shop = {
+        "name": "Preferred Auto Glass",
+        "signup_source": "self_serve",
+        "wholesale_schedule": "standard",
+        "pricing_tier": "standard",
+    }
+    result = _file(shop, pop="none", calibration_type="dynamic", gateway=gateway)
+    assert result["status"] == "needs_attention"
+    assert result["invoice_id"] is None
+    assert "no Xero contact" in result["reason"]
+    assert gateway.created == []
+    assert gateway.contact_lookups == []
+
+    chosen = FakeXero()
+    filed = _file(
+        {**shop, "xero_contact_id": "CID-NEW"},
+        pop="none", calibration_type="dynamic", gateway=chosen,
+    )
+    assert filed["status"] == "draft"
+    assert chosen.contact_lookups == []
+    assert chosen.created[0]["Contact"] == {"ContactID": "CID-NEW"}
+    assert chosen.created[0]["LineItems"][0]["UnitAmount"] == 125
+
+
 def test_triple_uses_subaru_mc_calibration_and_the_old_name_is_only_a_fallback():
     shop = {"name": "Star Windshield", "xero_contact_id": "CID-STAR"}
     gateway = FakeXero()
