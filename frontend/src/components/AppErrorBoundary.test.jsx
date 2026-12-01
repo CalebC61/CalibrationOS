@@ -79,6 +79,26 @@ test("shows the same screen for a window error and an unhandled rejection", () =
   expect(body.message).toBe("promise blew up");
 });
 
+test("a failed fetch does not replace the page with the crash screen", () => {
+  render(
+    <AppErrorBoundary>
+      <p>Jobs stay on screen</p>
+    </AppErrorBoundary>,
+  );
+  const rejection = new Event("unhandledrejection");
+  Object.defineProperty(rejection, "reason", {
+    value: { isAxiosError: true, message: "Network Error" },
+  });
+  rejection.preventDefault = jest.fn();
+  act(() => {
+    window.dispatchEvent(rejection);
+  });
+  expect(screen.getByText("Jobs stay on screen")).toBeInTheDocument();
+  expect(screen.queryByTestId("app-error")).not.toBeInTheDocument();
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(rejection.preventDefault).toHaveBeenCalled();
+});
+
 test("reportClientError posts the path without the query and never throws", () => {
   reportClientError({
     message: "window blew up",

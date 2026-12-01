@@ -1,4 +1,8 @@
 import axios from "axios";
+import { noteFetchError, noteFetchSuccess } from "./connectivity";
+import { shouldExpirePortalSession } from "./fetchSignals";
+import { redirectTo } from "./redirect";
+import { clearSavedJobs } from "./savedJobs";
 
 export const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const PORTAL_TOKEN_KEY = "cos_portal_token";
@@ -9,6 +13,22 @@ portalApi.interceptors.request.use((cfg) => {
   if (t) cfg.headers.Authorization = `Bearer ${t}`;
   return cfg;
 });
+
+portalApi.interceptors.response.use(
+  (response) => {
+    noteFetchSuccess(response);
+    return response;
+  },
+  (error) => {
+    if (shouldExpirePortalSession(error)) {
+      setPortalAuth(null);
+      redirectTo("/portal/login");
+    } else {
+      noteFetchError(error);
+    }
+    return Promise.reject(error);
+  },
+);
 
 export function getPortalAuth() {
   const t = localStorage.getItem(PORTAL_TOKEN_KEY);
@@ -32,4 +52,5 @@ export function setPortalAuth(d) {
   } else {
     ["cos_portal_token","cos_portal_name","cos_portal_shop","cos_portal_user_id","cos_portal_shop_id","cos_portal_has_pm"].forEach(k => localStorage.removeItem(k));
   }
+  clearSavedJobs();
 }

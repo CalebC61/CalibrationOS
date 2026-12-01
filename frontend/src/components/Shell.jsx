@@ -4,6 +4,7 @@ import { getStoredAuth, setStoredAuth } from "../lib/api";
 import { OWNER_NAV } from "../ownerNav";
 import Brand from "./Brand";
 import Assist from "./Assist";
+import OfflineBanner from "./OfflineBanner";
 
 export default function Shell({ children, hideNav }) {
   const auth = getStoredAuth();
@@ -59,6 +60,7 @@ export default function Shell({ children, hideNav }) {
               <button className="btn btn-ghost" type="button" onClick={logout} data-testid="logout-btn">Sign Out</button>
             </div>
           </div>
+          <OfflineBanner />
         </header>
       )}
       <main className="container-app page-fade">{children}</main>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, formatDate, formatTime } from "../lib/api";
+import { noteFetchError, noteFetchSuccess } from "../lib/connectivity";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
 
 function prettyDay(iso) {
@@ -24,10 +25,14 @@ export default function DaysOff({ bare = false }) {
     const { data } = await api.get("/days-off");
     setDays(data.days || []);
     setConflicts(data.conflicts || []);
+    noteFetchSuccess({ headers: {} });
   }
 
   useEffect(() => {
-    load().catch(() => setError("Couldn't load days off. Try again."));
+    load().catch((error) => {
+      noteFetchError(error);
+      setError("Couldn't load days off. Try again.");
+    });
   }, []);
 
   async function toggle(row) {

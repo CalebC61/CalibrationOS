@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, formatDate, formatTime } from "../lib/api";
+import { noteFetchSuccess } from "../lib/connectivity";
+import { startRetrying } from "../lib/retryLoad";
 import Shell from "../components/Shell";
 
 export default function ShopDetail() {
@@ -11,10 +13,14 @@ export default function ShopDetail() {
 
   useEffect(() => {
     let gone = false;
-    api.get(`/shops/${id}`).then(({ data }) => {
-      if (!gone) { setShop(data); setEdit(data); }
-    });
-    return () => { gone = true; };
+    const stop = startRetrying(async () => {
+      const response = await api.get(`/shops/${id}`);
+      if (gone) return;
+      setShop(response.data);
+      setEdit(response.data);
+      noteFetchSuccess(response);
+    }, () => gone);
+    return () => { gone = true; stop(); };
   }, [id]);
 
   async function save() {

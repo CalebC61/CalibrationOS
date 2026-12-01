@@ -4,7 +4,10 @@ import { MapContainer, Marker, Tooltip, useMap } from "react-leaflet";
 import DarkBasemap from "../components/DarkBasemap";
 import L from "leaflet";
 import { phoenixTodayStr, jobStatusLabel } from "../lib/api";
+import { noteFetchSuccess } from "../lib/connectivity";
+import { noteFetchError } from "../lib/connectivity";
 import { portalApi } from "../lib/portalApi";
+import { useGuardedLoad } from "../lib/retryLoad";
 import PortalShell from "../components/PortalShell";
 import WarrantyBadge from "../components/WarrantyBadge";
 
@@ -34,18 +37,24 @@ export default function PortalDashboard() {
   const [stats, setStats] = useState(null);
   const [date, setDate] = useState(() => phoenixTodayStr());
 
-  useEffect(() => {
-    portalApi.get(`/portal/day-map?date_str=${date}`).then(r => setData(r.data));
+  useGuardedLoad(async () => {
+    const response = await portalApi.get(`/portal/day-map?date_str=${date}`);
+    setData(response.data);
+    noteFetchSuccess(response);
   }, [date]);
-  useEffect(() => {
-    portalApi.get("/portal/me").then(r => setSetup(r.data.setup));
+  useGuardedLoad(async () => {
+    const response = await portalApi.get("/portal/me");
+    setSetup(response.data.setup);
+    noteFetchSuccess(response);
   }, []);
   useEffect(() => {
     let cancelled = false;
     portalApi.get("/portal/scorecard").then(r => {
       if (!cancelled) setStats(r.data?.stats || null);
-    }).catch(() => {
+      noteFetchSuccess(r);
+    }).catch((error) => {
       if (!cancelled) setStats(null);
+      noteFetchError(error);
     });
     return () => { cancelled = true; };
   }, []);

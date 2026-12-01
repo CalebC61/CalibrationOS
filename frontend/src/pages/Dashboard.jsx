@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { api, formatTime, formatDate, phoenixTodayStr, dateStr, getStoredAuth, isOnDayBoard, isPhoenixToday, jobStatusLabel } from "../lib/api";
 import { dayBoardTotals, fresherJob, jobLooksPaid, mergeJobList } from "../lib/jobState";
+import { noteFetchError } from "../lib/connectivity";
 import { useRefreshOnShow } from "../lib/refreshOnShow";
 import Shell from "../components/Shell";
 import RouteMap from "../components/RouteMap";
@@ -102,7 +103,10 @@ export default function Dashboard() {
         if (gen !== loadGen.current) return;
         setTechs(t.data || []);
       } catch { setTechs([]); }
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error(e);
+      noteFetchError(e);
+    }
   }, [date]);
   useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [load]);
   useEffect(() => {
