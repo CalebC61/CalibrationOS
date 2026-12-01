@@ -48,6 +48,8 @@ class FakeXero:
         self.attachments = []
         self.pdfs = []
         self.contact_lookups = []
+        self.reference_lookups = []
+        self.invoices = []
         self._n = 0
         self.status_override = None
 
@@ -79,12 +81,22 @@ class FakeXero:
         for index, line in enumerate(body["LineItems"]):
             lines.append({**line, "LineItemID": f"LI-{self._n}-{index}"})
         status = self.status_override or "DRAFT"
-        return {
+        invoice = {
             "InvoiceID": f"inv-{self._n}",
             "InvoiceNumber": f"INV-{self._n:04d}",
             "Status": status,
+            "Reference": body.get("Reference") or "",
             "LineItems": lines,
         }
+        self.invoices.append(invoice)
+        return invoice
+
+    def find_invoices_by_reference(self, reference):
+        self.reference_lookups.append(reference)
+        return [
+            dict(inv) for inv in self.invoices
+            if str(inv.get("Reference") or "") == str(reference)
+        ]
 
     def update_invoice(self, body):
         self._fail("update")
@@ -157,7 +169,7 @@ def test_no_pop_draft_is_wholesale_with_the_vehicle_line_and_one_attachment():
     assert body["Type"] == "ACCREC"
     assert body["Status"] == "DRAFT"
     assert body["LineAmountTypes"] == "NoTax"
-    assert body["Reference"] == ""
+    assert body["Reference"] == "job-1"
     assert body["Date"] == "2026-06-16"
     assert body["DueDate"] == "2026-06-16"
     assert body["BrandingThemeID"] == "THEME-CAL"
@@ -211,12 +223,38 @@ def test_preferred_and_real_fast_use_their_wholesale_cards():
     assert preferred.created[0]["LineItems"][0]["ItemCode"] == "Dynamic Calibration"
     assert preferred.created[0]["Contact"]["ContactID"] == "CID-P"
 
-    realfast = FakeXero(contacts=[{"Name": "Real Fast Auto Glass", "ContactID": "CID-R"}])
     for cal, amount in (("static", 115), ("dynamic", 100), ("tesla", 215)):
-        realfast.created.clear()
+        # A fresh gateway: the same job id would reuse the draft already on file.
+        realfast = FakeXero(contacts=[{"Name": "Real Fast Auto Glass", "ContactID": "CID-R"}])
         filed = _file({"name": "Real Fast Auto Glass"}, pop="none", calibration_type=cal, gateway=realfast)
         assert filed["status"] == "draft"
         assert realfast.created[-1]["LineItems"][0]["UnitAmount"] == amount
+
+
+def test_self_serve_preferred_name_is_not_filed_under_preferred():
+    gateway = FakeXero(contacts=[{"Name": "Preferred Auto Glass", "ContactID": "CID-P"}])
+    shop = {
+        "name": "Preferred Auto Glass",
+        "signup_source": "self_serve",
+        "wholesale_schedule": "standard",
+        "pricing_tier": "standard",
+    }
+    result = _file(shop, pop="none", calibration_type="dynamic", gateway=gateway)
+    assert result["status"] == "needs_attention"
+    assert result["invoice_id"] is None
+    assert "no Xero contact" in result["reason"]
+    assert gateway.created == []
+    assert gateway.contact_lookups == []
+
+    chosen = FakeXero()
+    filed = _file(
+        {**shop, "xero_contact_id": "CID-NEW"},
+        pop="none", calibration_type="dynamic", gateway=chosen,
+    )
+    assert filed["status"] == "draft"
+    assert chosen.contact_lookups == []
+    assert chosen.created[0]["Contact"] == {"ContactID": "CID-NEW"}
+    assert chosen.created[0]["LineItems"][0]["UnitAmount"] == 125
 
 
 def test_triple_uses_subaru_mc_calibration_and_the_old_name_is_only_a_fallback():
@@ -426,6 +464,92 @@ def test_pdf_vin_replaces_the_job_vin_on_the_description_line():
     assert note == "DAN FORSLEY - 2020 HONDA PILOT - 1HGCM82633A004352"
 
 
+def test_a_lost_draft_is_saved_immediately_and_reused_by_job_reference():
+    """Create once. The invoice id is handed back before attachments.
+
+    A second run with no saved state finds that draft by the job id and does
+    not create another one. Xero contacts are never created.
+    """
+    shop = {"name": "Star Windshield", "xero_contact_id": "CID-STAR"}
+    gateway = FakeXero()
+    saved = []
+    attached_after_save = {}
+
+    def persist(state):
+        saved.append(state.get("invoice_id"))
+
+    original = gateway.attach
+
+    def attach(*args, **kwargs):
+        if "first" not in attached_after_save:
+            attached_after_save["first"] = list(saved)
+        return original(*args, **kwargs)
+
+    gateway.attach = attach
+    first = file_calibration_draft(
+        job=_job(),
+        shop=shop,
+        calibration_type="static",
+        pop="none",
+        scan_pdf=SCAN,
+        scan_name="Forsley_post_scan.pdf",
+        standard_prices=STANDARD,
+        special_rates=DEFAULT_SPECIAL_RATES,
+        gateway=gateway,
+        persist_invoice=persist,
+    )
+    assert first["status"] == "draft"
+    assert first["invoice_id"] == "inv-1"
+    assert gateway.created[0]["Reference"] == "job-1"
+    assert attached_after_save["first"] == ["inv-1"]
+    assert not hasattr(gateway, "create_contact")
+
+    again = file_calibration_draft(
+        job=_job(),
+        shop=shop,
+        calibration_type="static",
+        pop="none",
+        scan_pdf=SCAN,
+        scan_name="Forsley_post_scan.pdf",
+        standard_prices=STANDARD,
+        special_rates=DEFAULT_SPECIAL_RATES,
+        gateway=gateway,
+        state=None,
+        persist_invoice=persist,
+    )
+    assert again["status"] == "draft"
+    assert again["invoice_id"] == "inv-1"
+    assert len(gateway.created) == 1
+    assert gateway.reference_lookups == ["job-1", "job-1"]
+
+
+def test_a_failed_save_keeps_the_invoice_id_so_the_retry_does_not_create():
+    shop = {"name": "Star Windshield", "xero_contact_id": "CID-STAR"}
+    gateway = FakeXero()
+
+    def persist(_state):
+        raise RuntimeError("database unavailable")
+
+    first = file_calibration_draft(
+        job=_job(),
+        shop=shop,
+        calibration_type="static",
+        pop="none",
+        scan_pdf=SCAN,
+        scan_name="Forsley_post_scan.pdf",
+        standard_prices=STANDARD,
+        special_rates=DEFAULT_SPECIAL_RATES,
+        gateway=gateway,
+        persist_invoice=persist,
+    )
+    assert first["status"] == "needs_attention"
+    assert first["invoice_id"] == "inv-1"
+    assert len(gateway.created) == 1
+    second = _file(shop, gateway=gateway, state=first["state"])
+    assert second["invoice_id"] == "inv-1"
+    assert len(gateway.created) == 1
+
+
 def test_http_gateway_forces_draft_and_asks_for_a_pdf_with_include_online(monkeypatch):
     calls = []
 
@@ -461,3 +585,7 @@ def test_http_gateway_forces_draft_and_asks_for_a_pdf_with_include_online(monkey
     assert "SentToContact" not in sent
     gateway.find_contacts('Preferred Auto Glass')
     assert 'Name=="Preferred Auto Glass"' in calls[3][2]["params"]["where"]
+    gateway.find_invoices_by_reference('job "1"')
+    assert calls[4][0] == "GET"
+    assert calls[4][1].endswith("/Invoices")
+    assert calls[4][2]["params"]["where"] == 'Reference=="job \\"1\\""'

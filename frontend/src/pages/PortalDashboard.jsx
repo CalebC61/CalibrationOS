@@ -63,7 +63,7 @@ export default function PortalDashboard() {
 
   const own = data.own || [];
   const others = data.others || [];
-  const points = [...own, ...others].filter(j => j.job_lat && j.job_lng).map(j => [j.job_lat, j.job_lng]);
+  const points = own.filter(j => j.job_lat && j.job_lng).map(j => [j.job_lat, j.job_lng]);
   const windowFor = (start, end) => (start && end ? `${fmt(start)}–${fmt(end)}` : (start ? fmt(start) : ""));
 
   return (
@@ -101,7 +101,7 @@ export default function PortalDashboard() {
         </section>
       )}
 
-      {points.length === 0 ? (
+      {points.length === 0 && others.length === 0 ? (
         <div className="surface" data-testid="portal-day-empty" style={{ padding: "28px 20px", marginBottom: 20, textAlign: "center" }}>
           <h2 className="h3" style={{ marginBottom: 8 }}>No stops on this day</h2>
           <p className="muted" style={{ margin: "0 auto", maxWidth: "36rem", lineHeight: 1.5 }}>
@@ -109,48 +109,52 @@ export default function PortalDashboard() {
           </p>
         </div>
       ) : (
-        <div className="surface" style={{ padding: 12, marginBottom: 20 }}>
-          <div style={{ height: 380, borderRadius: 8, overflow: "hidden" }} data-testid="portal-map">
-            <MapContainer center={points[0]} zoom={10}
-              style={{ height: "100%", width: "100%", background: "#0d1116" }}>
-              <DarkBasemap />
-              {own.filter(j => j.job_lat && j.job_lng).map((j) => (
-                <Marker key={j.id} position={[j.job_lat, j.job_lng]}
-                  icon={pinIcon(j.route_order || "Y", "#FF5F1F", false, "#0a0a0a")}>
-                  <Tooltip>
-                    <div style={{ fontSize: 12 }}>
-                      <b>Your job · {windowFor(j.scheduled_start, j.scheduled_end)}</b><br />
-                      {j.vehicle_year} {j.vehicle_make} {j.vehicle_model}<br />
-                      {j.job_address}
-                    </div>
-                  </Tooltip>
-                </Marker>
-              ))}
-              {others.filter(j => j.job_lat && j.job_lng).map((j) => (
-                <Marker key={`stop-${j.route_order}`} position={[j.job_lat, j.job_lng]}
-                  icon={pinIcon(j.route_order || "·", "#8E95A3", false, "#0a0a0a")}>
-                  <Tooltip>
-                    <div style={{ fontSize: 12 }} data-testid={`portal-other-stop-${j.route_order}`}>
-                      <b>Stop {j.route_order}</b><br />
-                      {windowFor(j.arrival_start, j.arrival_end)}
-                    </div>
-                  </Tooltip>
-                </Marker>
-              ))}
-              <FitBounds points={points} />
-            </MapContainer>
-          </div>
-          <div style={{ display: "flex", gap: 16, marginTop: 12, fontSize: 12, flexWrap: "wrap" }} className="muted" data-testid="portal-map-legend">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 10, height: 10, borderRadius: 999, background: "#FF5F1F", display: "inline-block" }} />
-              Your jobs
-            </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 10, height: 10, borderRadius: 999, background: "#8E95A3", display: "inline-block" }} />
-              Other stops on the route — time window only
-            </span>
-          </div>
-        </div>
+        <>
+          {points.length > 0 && (
+            <div className="surface" style={{ padding: 12, marginBottom: 20 }}>
+              <div style={{ height: 380, borderRadius: 8, overflow: "hidden" }} data-testid="portal-map">
+                <MapContainer center={points[0]} zoom={10}
+                  style={{ height: "100%", width: "100%", background: "#0d1116" }}>
+                  <DarkBasemap />
+                  {own.filter(j => j.job_lat && j.job_lng).map((j) => (
+                    <Marker key={j.id} position={[j.job_lat, j.job_lng]}
+                      icon={pinIcon(j.route_order || "Y", "#FF5F1F", false, "#0a0a0a")}>
+                      <Tooltip>
+                        <div style={{ fontSize: 12 }}>
+                          <b>Your job · {windowFor(j.scheduled_start, j.scheduled_end)}</b><br />
+                          {j.vehicle_year} {j.vehicle_make} {j.vehicle_model}<br />
+                          {j.job_address}
+                        </div>
+                      </Tooltip>
+                    </Marker>
+                  ))}
+                  <FitBounds points={points} />
+                </MapContainer>
+              </div>
+              <div style={{ display: "flex", gap: 16, marginTop: 12, fontSize: 12, flexWrap: "wrap" }} className="muted" data-testid="portal-map-legend">
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ width: 10, height: 10, borderRadius: 999, background: "#FF5F1F", display: "inline-block" }} />
+                  Your jobs
+                </span>
+              </div>
+            </div>
+          )}
+          {others.length > 0 && (
+            <section className="surface" style={{ padding: 16, marginBottom: 20 }} data-testid="portal-other-stops">
+              <h2 className="h3" style={{ marginBottom: 4 }}>Other stops</h2>
+              <p className="muted" style={{ marginTop: 0, marginBottom: 12, fontSize: 13 }}>Time window only.</p>
+              <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+                {others.map((j) => (
+                  <li key={`stop-${j.route_order}`} data-testid={`portal-other-stop-${j.route_order}`}
+                    style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 14 }}>
+                    <span>Stop {j.route_order}</span>
+                    <span className="font-mono">{windowFor(j.arrival_start, j.arrival_end) || "Time not set"}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
       )}
 
       <section style={{ marginBottom: 24 }}>

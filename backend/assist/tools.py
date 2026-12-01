@@ -135,15 +135,39 @@ TOOLS: list[Tool] = [
         name="update_job_status", tier="risky", method="POST",
         path_template="/jobs/{job_id}/status", body_params=["status"],
         description=(
-            "Advance or change a job's status: driving, on_site, complete, or cancelled. "
-            "driving (Start Driving) and on_site (I've Arrived) only succeed when the job "
-            "is scheduled for today in America/Phoenix. Status changes can trigger customer notifications."),
+            "Advance a job to driving or on_site, or cancel it. driving (Start Driving) and "
+            "on_site (I've Arrived) only succeed when the job is scheduled for today in "
+            "America/Phoenix. This does not complete a job. Completing a job files the invoice "
+            "and charges the card, so use complete_job for that."),
         parameters=_params({
             "job_id": _str("The job's id."),
-            "status": {"type": "string", "enum": ["driving", "on_site", "complete", "cancelled"],
-                        "description": "New status."},
+            "status": {"type": "string", "enum": ["driving", "on_site", "cancelled"],
+                        "description": "New status. complete is not accepted here."},
         }, ["job_id", "status"]),
         summary_template="Set job {job_id} status to {status}",
+    ),
+    Tool(
+        name="complete_job", tier="risky", method="POST",
+        path_template="/jobs/{job_id}/complete",
+        body_params=["result", "notes", "calibration_type", "pop"],
+        description=(
+            "Complete a job through the normal completion path. This is the same call the "
+            "dispatch board uses: it records pass or fail, prices the calibration, files the "
+            "invoice, and charges or queues the card. Do not mark a job complete any other way. "
+            "The signed post-scan PDF must already be on the job."),
+        parameters=_params({
+            "job_id": _str("The job's id."),
+            "result": {"type": "string", "enum": ["pass", "fail"],
+                        "description": "Calibration result."},
+            "notes": _str("Optional completion notes."),
+            "calibration_type": {
+                "type": "string",
+                "enum": ["static", "dynamic", "dual", "triple", "tesla"],
+                "description": "Calibration type. This sets the price.",
+            },
+            "pop": _str("POP approved by insurance: 'none', or a dollar amount such as 450.00."),
+        }, ["job_id", "result", "calibration_type", "pop"]),
+        summary_template="Complete job {job_id} as {result} ({calibration_type}, POP {pop}). Files the invoice and charges.",
     ),
     Tool(
         name="reschedule_job", tier="risky", method="POST",

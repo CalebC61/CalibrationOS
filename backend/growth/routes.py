@@ -2,11 +2,12 @@
 
 Built via a factory function so this module never imports from server.py — server.py imports
 this file (backend/server.py wires it via `include_router` when GROWTH_MODULE_ENABLED is true),
-so a reverse import would create a cycle. db / require_owner / mock_send_sms / send_email are
-injected in from server.py's already-constructed objects instead.
+so a reverse import would create a cycle. db / require_owner / mock_send_sms / send_email /
+deliver_shop_email are injected in from server.py's already-constructed objects instead.
 
 v1 scope: contacts, the 5/50/100 grid, daily nurture-touch nudges, and 3-D intros — all real,
-with dispatch reusing the existing mock_send_sms (SMS) / send_email (Resend-or-log) helpers.
+with dispatch reusing the existing mock_send_sms (SMS) helper. Growth email goes through
+deliver_shop_email, which holds the message while SHOP_EMAILS_ENABLED is off.
 Reels (ReelAsset) are explicitly out of scope this pass — no video-generation capability exists
 yet; see docs/module9/README.md.
 """
@@ -69,7 +70,15 @@ class IntroCreate(BaseModel):
     value_prop_b: str
 
 
-def build_growth_router(db, require_owner, mock_send_sms, send_email) -> APIRouter:
+_HELD_EMAIL = "Shop emails are off, so this message is in the held-email list."
+
+
+def _email_held(log) -> bool:
+    """True when the shop-mail switch stored the message instead of sending it."""
+    return isinstance(log, dict) and bool(log.get("audience")) and not log.get("delivered")
+
+
+def build_growth_router(db, require_owner, mock_send_sms, send_email, deliver_shop_email=None) -> APIRouter:
     router = APIRouter(prefix="/growth", tags=["growth"])
 
     # ---------- shared helpers ----------
@@ -195,10 +204,16 @@ def build_growth_router(db, require_owner, mock_send_sms, send_email) -> APIRout
         await _log_action(tech["id"], "touch_approve", "touch", touch_id, channel=touch.get("channel"))
         return await db.touches.find_one({"id": touch_id}, {"_id": 0})
 
+    async def _deliver_email(to: str, subject: str, html: str, kind: str, meta: dict):
+        sender = deliver_shop_email or send_email
+        return await sender(to, subject, html, kind=kind, meta=meta)
+
     async def _dispatch_touch(touch: dict, contact: dict) -> dict:
-        """Real dispatch per channel. sms/email always resolve to 'sent' once attempted — the
-        underlying helpers (mock_send_sms, send_email) never raise, they log-and-degrade instead.
-        The only real failure case here is a missing contact detail to send to."""
+        """Dispatch one approved touch.
+
+        SMS uses the existing text helper. Email uses the shop-mail switch: while
+        SHOP_EMAILS_ENABLED is off the message is held and the touch stays approved.
+        """
         channel = touch.get("channel")
         now_iso = iso(now_utc())
         if channel == "sms":
@@ -206,15 +221,24 @@ def build_growth_router(db, require_owner, mock_send_sms, send_email) -> APIRout
             if not to:
                 return {"status": "failed", "error": "Contact has no phone number on file"}
             await mock_send_sms(to, touch["body"], kind="growth_touch", job_id=touch.get("job_id"))
-            return {"status": "sent", "sent_at": now_iso}
+            return {"status": "sent", "sent_at": now_iso, "error": None}
         if channel == "email":
             to = contact.get("email")
             if not to:
                 return {"status": "failed", "error": "Contact has no email on file"}
             subject = touch.get("subject") or "A note from Calibration Crew"
             html = touch["body"].replace("\n", "<br>")
-            log = await send_email(to, subject, html, kind="growth_touch", meta={"touch_id": touch["id"]})
-            return {"status": "sent", "sent_at": now_iso, "external_message_id": log.get("provider_id")}
+            log = await _deliver_email(
+                to, subject, html, "growth_touch", {"touch_id": touch["id"]},
+            )
+            if _email_held(log):
+                return {"status": "approved", "delivery": "held", "error": _HELD_EMAIL}
+            return {
+                "status": "sent",
+                "sent_at": now_iso,
+                "external_message_id": (log or {}).get("provider_id"),
+                "error": None,
+            }
         # linkedin_dm / call / in_person / video_reel — no integration; manual/self-serve, the
         # technician does it themselves after approval, this just records that it happened.
         return {"status": "sent", "sent_at": now_iso}
@@ -245,7 +269,8 @@ def build_growth_router(db, require_owner, mock_send_sms, send_email) -> APIRout
         if result.get("status") == "sent":
             await _apply_favor_and_cadence(contact, touch.get("favor_delta", 0))
         await _log_action(tech["id"], "touch_send", "touch", touch_id,
-                           channel=touch.get("channel"), status=result.get("status", "sent"))
+                           channel=touch.get("channel"),
+                           status=result.get("delivery") or result.get("status") or "sent")
         return await db.touches.find_one({"id": touch_id}, {"_id": 0})
 
     # ---------- intros ----------
@@ -300,12 +325,20 @@ def build_growth_router(db, require_owner, mock_send_sms, send_email) -> APIRout
             raise HTTPException(status_code=400,
                                  detail="Both contacts need an email on file to send an intro")
         html = intro["intro_body"].replace("\n", "<br>")
-        await send_email(a["email"], f"Introduction: {b['company_name']}", html,
-                          kind="growth_intro", meta={"intro_id": intro_id})
-        await send_email(b["email"], f"Introduction: {a['company_name']}", html,
-                          kind="growth_intro", meta={"intro_id": intro_id})
+        first = await _deliver_email(
+            a["email"], f"Introduction: {b['company_name']}", html,
+            "growth_intro", {"intro_id": intro_id},
+        )
+        second = await _deliver_email(
+            b["email"], f"Introduction: {a['company_name']}", html,
+            "growth_intro", {"intro_id": intro_id},
+        )
+        if _email_held(first) or _email_held(second):
+            await db.intros.update_one({"id": intro_id}, {"$set": {"error": _HELD_EMAIL}})
+            await _log_action(tech["id"], "intro_send", "intro", intro_id, status="held")
+            return await db.intros.find_one({"id": intro_id}, {"_id": 0})
         await db.intros.update_one({"id": intro_id}, {"$set": {
-            "status": "sent", "sent_at": iso(now_utc()),
+            "status": "sent", "sent_at": iso(now_utc()), "error": None,
         }})
         for c in (a, b):
             await db.partner_contacts.update_one({"id": c["id"]}, {"$set": {

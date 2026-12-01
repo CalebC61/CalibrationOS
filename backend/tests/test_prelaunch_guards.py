@@ -26,6 +26,7 @@ from onboarding import (  # noqa: E402
     GEOCODE_LIMIT_MESSAGE,
     LOGIN_ATTEMPT_LIMIT,
     LOGIN_LIMIT_MESSAGE,
+    rate_limit_exceeded,
     reset_rate_limits,
 )
 from route_cost import normalize_address  # noqa: E402
@@ -216,9 +217,9 @@ def test_day_map_shows_the_route_and_strips_other_shops(monkeypatch):
         "route_order": 1,
         "arrival_start": when,
         "arrival_end": done,
-        "job_lat": 33.111,
-        "job_lng": -111.222,
     }]
+    assert "job_lat" not in body["others"][0]
+    assert "job_lng" not in body["others"][0]
     leaked = (
         "SECRET-OTHER-ADDRESS", "SecretOther", "Secret Shop", "SecretMake",
         "SECRETVIN", "SECRET-NOTES", "+16025550999", "job-secret", "33.111111",
@@ -232,8 +233,10 @@ def test_day_map_shows_the_route_and_strips_other_shops(monkeypatch):
     stranger = seen.json()
     assert stranger["own"] == []
     assert [stop["route_order"] for stop in stranger["others"]] == [1, 2]
-    assert stranger["others"][1]["job_lat"] == 33.448
-    assert stranger["others"][1]["job_lng"] == -112.073
+    assert "job_lat" not in stranger["others"][1]
+    assert "job_lng" not in stranger["others"][1]
+    assert "33.448" not in seen.text
+    assert "33.111" not in mine.text
     for secret in ("Ng", "Honda", "Ada Glass", STREET, "job-own", "1HGCM82633A123456", "Use the side gate"):
         assert secret not in seen.text
 
@@ -256,57 +259,61 @@ def _shop_user(db):
     })
 
 
-def test_staff_login_locks_after_repeated_attempts(monkeypatch):
+def test_rate_limit_check_does_not_count_until_recorded():
+    assert rate_limit_exceeded("peek", limit=1, window_seconds=60, record=False) is False
+    assert rate_limit_exceeded("peek", limit=1, window_seconds=60, record=False) is False
+    assert rate_limit_exceeded("peek", limit=1, window_seconds=60) is False
+    assert rate_limit_exceeded("peek", limit=1, window_seconds=60, record=False) is True
+
+
+def test_staff_login_counts_failures_for_this_network_only(monkeypatch):
+    """Wrong guesses from one network do not block a correct sign-in from another."""
     db = _DB()
     _staff(db)
     monkeypatch.setattr(server, "db", db)
 
     async def run():
         async with _client() as client:
-            headers = {"X-Forwarded-For": "203.0.113.10"}
-            ok = await client.post(
-                "/api/auth/login",
-                headers=headers,
-                json={"email": "owner@example.com", "password": "correct-horse"},
-            )
-            wrong = []
-            for _ in range(LOGIN_ATTEMPT_LIMIT - 1):
-                wrong.append(await client.post(
+            owner = {"X-Forwarded-For": "203.0.113.10"}
+            attacker = {"X-Forwarded-For": "198.51.100.10"}
+            successes = []
+            for _ in range(LOGIN_ATTEMPT_LIMIT + 2):
+                successes.append(await client.post(
                     "/api/auth/login",
-                    headers=headers,
+                    headers=owner,
+                    json={"email": "owner@example.com", "password": "correct-horse"},
+                ))
+            failures = []
+            for _ in range(LOGIN_ATTEMPT_LIMIT):
+                failures.append(await client.post(
+                    "/api/auth/login",
+                    headers=attacker,
                     json={"email": "owner@example.com", "password": "nope"},
                 ))
             locked = await client.post(
                 "/api/auth/login",
-                headers=headers,
+                headers=attacker,
                 json={"email": "owner@example.com", "password": "correct-horse"},
+            )
+            owner_still_in = await client.post(
+                "/api/auth/login",
+                headers=owner,
+                json={"email": "Owner@example.com", "password": "correct-horse"},
             )
             other_email = await client.post(
                 "/api/auth/login",
-                headers=headers,
+                headers=attacker,
                 json={"email": "someone@example.com", "password": "nope"},
             )
-            same_email = await client.post(
-                "/api/auth/login",
-                headers={"X-Forwarded-For": "203.0.113.11"},
-                json={"email": "owner@example.com", "password": "correct-horse"},
-            )
-            fresh = await client.post(
-                "/api/auth/login",
-                headers={"X-Forwarded-For": "203.0.113.12"},
-                json={"email": "other@example.com", "password": "nope"},
-            )
-            return ok, wrong, locked, other_email, same_email, fresh
+            return successes, failures, locked, owner_still_in, other_email
 
-    ok, wrong, locked, other_email, same_email, fresh = asyncio.run(run())
-    assert ok.status_code == 200, ok.text
-    assert [item.status_code for item in wrong] == [401] * (LOGIN_ATTEMPT_LIMIT - 1)
+    successes, failures, locked, owner_still_in, other_email = asyncio.run(run())
+    assert [item.status_code for item in successes] == [200] * (LOGIN_ATTEMPT_LIMIT + 2)
+    assert [item.status_code for item in failures] == [401] * LOGIN_ATTEMPT_LIMIT
     assert locked.status_code == 429
     assert locked.json()["detail"] == LOGIN_LIMIT_MESSAGE
-    assert other_email.status_code == 429
-    assert same_email.status_code == 429
-    assert same_email.json()["detail"] == LOGIN_LIMIT_MESSAGE
-    assert fresh.status_code == 401
+    assert owner_still_in.status_code == 200, owner_still_in.text
+    assert other_email.status_code == 401
 
 
 def test_portal_login_locks_with_the_same_message(monkeypatch):
@@ -336,6 +343,47 @@ def test_portal_login_locks_with_the_same_message(monkeypatch):
     assert codes == [401] * LOGIN_ATTEMPT_LIMIT
     assert locked.status_code == 429
     assert locked.json()["detail"] == LOGIN_LIMIT_MESSAGE
+
+
+def test_portal_login_from_another_network_still_works(monkeypatch):
+    db = _DB()
+    _shop_user(db)
+    monkeypatch.setattr(server, "db", db)
+
+    async def run():
+        async with _client() as client:
+            attacker = {"X-Forwarded-For": "203.0.113.21"}
+            shop = {"X-Forwarded-For": "203.0.113.22"}
+            for _ in range(3):
+                ok = await client.post(
+                    "/api/portal/auth/login",
+                    headers=shop,
+                    json={"email": "ada@shop.example", "password": "correct-horse"},
+                )
+                if ok.status_code != 200:
+                    return ok, None
+            for _ in range(LOGIN_ATTEMPT_LIMIT):
+                await client.post(
+                    "/api/portal/auth/login",
+                    headers=attacker,
+                    json={"email": "ada@shop.example", "password": "nope"},
+                )
+            locked = await client.post(
+                "/api/portal/auth/login",
+                headers=attacker,
+                json={"email": "ada@shop.example", "password": "correct-horse"},
+            )
+            still = await client.post(
+                "/api/portal/auth/login",
+                headers=shop,
+                json={"email": "ada@shop.example", "password": "correct-horse"},
+            )
+            return locked, still
+
+    locked, still = asyncio.run(run())
+    assert locked.status_code == 429
+    assert locked.json()["detail"] == LOGIN_LIMIT_MESSAGE
+    assert still.status_code == 200, still.text
 
 
 def test_forgot_password_locks_before_another_email(monkeypatch):

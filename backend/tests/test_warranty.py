@@ -217,7 +217,7 @@ def world(monkeypatch):
     async def lock(_job_id):
         return True
 
-    async def unlock(_job_id):
+    async def unlock(_job_id, _token=None):
         return None
 
     original = server.db

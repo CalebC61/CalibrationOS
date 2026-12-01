@@ -16,7 +16,34 @@ jest.mock("@stripe/react-stripe-js", () => ({
   useStripe: () => null,
 }));
 
-import { resolveSignupPaymentMethod, SIGNUP_CARD_ELEMENT_OPTIONS, stripeErrorMessage } from "./CardSetup";
+import { render, screen } from "@testing-library/react";
+import { CardSetup, cardSetupGate, resolveSignupPaymentMethod, SIGNUP_CARD_ELEMENT_OPTIONS, stripeErrorMessage } from "./CardSetup";
+
+test("a live publishable key stays blocked unless the allow flag is on", () => {
+  const previousKey = process.env.REACT_APP_STRIPE_PUBLISHABLE_KEY;
+  const previousFlag = process.env.REACT_APP_ALLOW_LIVE_STRIPE;
+  try {
+    expect(cardSetupGate("pk_test_123", "")).toBe("ready");
+    expect(cardSetupGate("pk_live_example", "")).toBe("live_blocked");
+    expect(cardSetupGate("pk_live_example", "false")).toBe("live_blocked");
+    expect(cardSetupGate("pk_live_example", "true")).toBe("ready");
+    expect(cardSetupGate("", "true")).toBe("missing");
+
+    process.env.REACT_APP_STRIPE_PUBLISHABLE_KEY = "pk_live_example";
+    delete process.env.REACT_APP_ALLOW_LIVE_STRIPE;
+    const { unmount } = render(<CardSetup clientSecret="seti_secret_test" onSaved={() => {}} />);
+    expect(screen.getByTestId("stripe-live-blocked")).toHaveTextContent(/pk_test_/);
+    unmount();
+
+    process.env.REACT_APP_ALLOW_LIVE_STRIPE = "true";
+    render(<CardSetup clientSecret="seti_secret_test" onSaved={() => {}} />);
+    expect(screen.queryByTestId("stripe-live-blocked")).toBeNull();
+  } finally {
+    process.env.REACT_APP_STRIPE_PUBLISHABLE_KEY = previousKey;
+    if (previousFlag === undefined) delete process.env.REACT_APP_ALLOW_LIVE_STRIPE;
+    else process.env.REACT_APP_ALLOW_LIVE_STRIPE = previousFlag;
+  }
+});
 
 test("the card form shows the card fields immediately and hides wallets", () => {
   expect(SIGNUP_CARD_ELEMENT_OPTIONS.layout).toEqual({

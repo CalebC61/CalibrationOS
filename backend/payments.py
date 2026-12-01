@@ -210,41 +210,72 @@ def _invoice_lines(job: dict, description: str) -> list:
     return lines
 
 
-def create_job_invoice(client, *, customer_id: str, job: dict, description: str, email_customer: bool = False) -> dict:
-    """One Stripe invoice per job. Idempotency key is the job id.
+class PayableInvoiceError(RuntimeError):
+    """The Stripe invoice could not be marked paid.
 
-    collection_method is send_invoice so Stripe does not also charge the card.
-    The off-session PaymentIntent, when the job is in charge mode, is separate
-    and uses its own idempotency key. After that charge succeeds the caller
-    marks this invoice paid out of band.
+    voided is false when the invoice may still be open for the shop to pay.
     """
-    job_id = job["id"]
+
+    def __init__(self, invoice_id: str, voided: bool):
+        super().__init__("The Stripe invoice was not marked paid.")
+        self.invoice_id = invoice_id
+        self.voided = voided
+
+
+def _create_finalized_invoice(client, *, customer_id: str, job: dict, description: str, idem_key: str, lines: list):
     invoice = client.v1.invoices.create({
         "customer": customer_id,
         "collection_method": "send_invoice",
         "days_until_due": 7,
         "auto_advance": False,
         "pending_invoice_items_behavior": "exclude",
-        "metadata": {"job_id": job_id, "shop_id": job.get("shop_id") or ""},
+        "metadata": {"job_id": job["id"], "shop_id": job.get("shop_id") or ""},
         "description": description,
-    }, {"idempotency_key": invoice_idempotency_key(job_id)})
+    }, {"idempotency_key": idem_key})
     invoice_id = _data(invoice).get("id") or invoice.id
-    for index, line in enumerate(_invoice_lines(job, description)):
+    for index, line in enumerate(lines):
         client.v1.invoice_items.create({
             "customer": customer_id,
             "invoice": invoice_id,
             "amount": line["amount"],
             "currency": "usd",
             "description": line["description"],
-        }, {"idempotency_key": f"{invoice_idempotency_key(job_id)}-line-{index}"})
+        }, {"idempotency_key": f"{idem_key}-line-{index}"})
     finalized = client.v1.invoices.finalize_invoice(
-        invoice_id, options={"idempotency_key": f"{invoice_idempotency_key(job_id)}-finalize"},
+        invoice_id, options={"idempotency_key": f"{idem_key}-finalize"},
+    )
+    return invoice_id, finalized
+
+
+def _void_invoice(client, invoice_id: str, job_id: str) -> bool:
+    try:
+        client.v1.invoices.void_invoice(
+            invoice_id,
+            {},
+            {"idempotency_key": f"invoice-void-{job_id}-{invoice_id}"},
+        )
+        return True
+    except Exception:
+        return False
+
+
+def create_job_invoice(client, *, customer_id: str, job: dict, description: str, email_customer: bool = False) -> dict:
+    """One payable Stripe invoice per job. Used when the card is not charged.
+
+    collection_method is send_invoice so Stripe does not also charge the card.
+    Charge mode does not call this until the off-session charge has declined.
+    """
+    job_id = job["id"]
+    idem = invoice_idempotency_key(job_id)
+    invoice_id, finalized = _create_finalized_invoice(
+        client, customer_id=customer_id, job=job, description=description,
+        idem_key=idem, lines=_invoice_lines(job, description),
     )
     # send_invoice emails the shop from Stripe. Skip it unless shop mail is turned on.
     if email_customer:
         try:
             sent = client.v1.invoices.send_invoice(
-                invoice_id, options={"idempotency_key": f"{invoice_idempotency_key(job_id)}-send"},
+                invoice_id, options={"idempotency_key": f"{idem}-send"},
             )
             finalized = sent
         except Exception:
@@ -256,6 +287,40 @@ def create_job_invoice(client, *, customer_id: str, job: dict, description: str,
         "stripe_invoice_id": invoice_id,
         "provider": "stripe",
         "status": data.get("status") or "open",
+        "hosted_url": data.get("hosted_invoice_url"),
+        "total": amount_due(job),
+        "contact_name": None,
+    }
+
+
+def create_paid_job_invoice(client, *, customer_id: str, job: dict, description: str) -> dict:
+    """Record a Stripe invoice only after the off-session charge succeeded.
+
+    The invoice is finalized and marked paid out of band. It is not emailed.
+    If it cannot be marked paid, it is voided so the shop cannot pay it too.
+    """
+    job_id = job["id"]
+    idem = invoice_idempotency_key(job_id)
+    invoice_id, _finalized = _create_finalized_invoice(
+        client, customer_id=customer_id, job=job, description=description,
+        idem_key=idem, lines=_invoice_lines(job, description),
+    )
+    try:
+        paid = client.v1.invoices.pay(
+            invoice_id,
+            {"paid_out_of_band": True},
+            {"idempotency_key": f"invoice-paid-{job_id}-{invoice_id}"},
+        )
+    except Exception:
+        raise PayableInvoiceError(invoice_id, _void_invoice(client, invoice_id, job_id))
+    data = _data(paid)
+    if data.get("status") != "paid":
+        raise PayableInvoiceError(invoice_id, _void_invoice(client, invoice_id, job_id))
+    return {
+        "invoice_id": invoice_id,
+        "stripe_invoice_id": invoice_id,
+        "provider": "stripe",
+        "status": "paid",
         "hosted_url": data.get("hosted_invoice_url"),
         "total": amount_due(job),
         "contact_name": None,

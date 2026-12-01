@@ -41,6 +41,85 @@ loads. `manifest.webmanifest` plus 192 and 512 icons scaled from the existing
 apple-touch icon make the field app installable. The worker registers in
 production only.
 
+### Fixed — duplicate Xero drafts, held growth mail, and owner list pages (2026-12-01)
+A Xero draft that timed out, or a deploy that stopped the process mid-file, could
+leave a draft in Xero and then file a second one. The invoice id is saved as soon
+as Xero returns it. The job id is stored in the invoice Reference, and the next
+run reuses a draft with that Reference instead of creating another. The draft lock
+lasts 15 minutes, and only the run that took the lock can release it. Pricing,
+contacts, and the rest of the draft steps are unchanged. Tests mock Xero and do
+not create contacts.
+
+Growth touch and intro emails now use the same shop-mail switch as booking mail.
+While `SHOP_EMAILS_ENABLED` is off they are written to the held-email list and
+stay approved, so they are not marked sent. SMS is unchanged.
+
+Assist can no longer mark a job complete by setting its status. Completing a job
+goes through the same completion call as the dispatch board, which files the
+invoice and charges.
+
+Owner lists that used to stop at 100 or 200 rows (invites, shop requests, the
+email log, and the held-email list) return one page at a time, newest first, and
+the screens have Previous and Next. A page is 50 rows.
+
+The dispatch board completion form records PASS or FAIL and optional notes, the
+same fields as the field screen. It still asks for the calibration type, POP, and
+the signed post-scan.
+
+The shop day map no longer includes coordinates for stops that belong to another
+shop. Those stops are a time window and a route position. The shop's own jobs are
+unchanged.
+
+### Fixed — Charge Now and live card-form key (2026-12-01)
+Money → Charges **Charge Now** uses the same off-session charge as **Charge card now**.
+The amount includes a late fee. The idempotency key stays on the current attempt.
+A real card decline advances that attempt and sends the decline email. A network,
+timeout, or other Stripe error does not: the job is marked for the owner to check
+in Stripe, and the next try reuses the same key. Charge mode charges the card
+before any payable Stripe invoice is created. After a successful charge, the
+invoice is recorded as paid. If that paid mark fails, the invoice is voided.
+`BILLING_ENABLED` and `SHOP_EMAILS_ENABLED` are unchanged. Nothing is switched live.
+
+The card form still refuses a `pk_live_` publishable key unless
+`REACT_APP_ALLOW_LIVE_STRIPE` is true (also `1`, `yes`, or `on`). That flag is
+unset. A `pk_test_` key behaves as before.
+
+### Fixed — shop edits, self-serve rates, and database indexes (2026-12-01)
+A shop can change one of its jobs only while the job is booked or waiting for
+approval. Driving, on site, complete, cancelled, declined, and any other status
+are refused, including a calibration-type change that would reprice the job.
+The owner can still edit those jobs. Cancelling is unchanged.
+
+A shop created from the public signup page, or by approving a shop request, is
+billed on the standard card. The typed name does not grant Real Fast or
+Preferred rates, and it is not rewritten onto a known shop's Xero contact. A
+second location of a name already on file is not filed under that shop's
+contact either. A brand-new name can still be looked up in Xero as itself.
+The owner picks the wholesale card, or pastes a Xero contact id, when a match
+is intentional. Shops the owner created directly still match by name.
+
+Startup creates indexes for the ids, emails, invite tokens, reset tokens, and
+invoice rows that a double submit can duplicate, plus the lookups the board
+and the scan reader use. Unique indexes ignore rows that are missing the
+field. If a unique index cannot be built because duplicate rows are already
+stored, that failure is logged without the row contents and the server still
+starts. Calling it again is safe when the index is already there.
+
+### Fixed — held email, sign-in limits, and public request limits (2026-12-01)
+Shop names and links in the invite and welcome emails are HTML-escaped.
+Settings → Held email shows each message in a sandboxed frame (`sandbox`
+with no tokens, `srcDoc`) instead of injecting the HTML into the page.
+
+Staff and shop sign-in count wrong passwords only, and only for that email
+from that network. A correct sign-in from another network is not blocked by
+guesses made elsewhere. Successful sign-ins do not count toward the limit.
+
+`POST /api/public/shop-requests` is limited to 8 per network per hour.
+`POST /api/public/invites/{token}/request-new` is limited to 5 per network
+per hour. A request over the limit does not geocode, send mail, or issue
+another invite. Signup, contact, and geocode limits are unchanged.
+`SHOP_EMAILS_ENABLED` and `BILLING_ENABLED` are unchanged.
+
 ### Fixed — date-bound job edit tests (2026-12-01)
 Eight tests in `backend/tests/test_job_edits.py` book days in Thanksgiving week
 2026. Once those days passed, four failed with "That date is in the past." on

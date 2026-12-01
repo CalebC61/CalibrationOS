@@ -80,7 +80,6 @@ def get_stripe():
     return stripe_sdk.StripeClient(key)
 
 
-stripe_sdk.api_key = "sk_test_emergent"
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 SENDER_EMAIL = _env('SENDER_EMAIL', 'onboarding@resend.dev')
 OWNER_PHONE = _env("OWNER_PHONE", "(480) 269-1329")
@@ -100,14 +99,16 @@ from xero_draft import (
 )
 SPECIAL_WHOLESALE = merge_special_rates(None)
 # Card charging (real-if-Stripe-configured — see /charge-queue/{job_id}/charge)
-from charging import cents, chargeable_reason, interpret_payment_intent, decline_message
+from charging import decline_message
 from onboarding import (
     AGREEMENT_PARAGRAPHS, AGREEMENT_SECTIONS, AGREEMENT_VERSION, CARD_SETUP_ATTEMPT_LIMIT,
     CHARGE_ACCEPTANCE_TEXT, CONTACT_ATTEMPT_LIMIT, CONTACT_LIMIT_MESSAGE, CONTACT_WINDOW_SECONDS,
     FORGOT_ATTEMPT_LIMIT, FORGOT_LIMIT_MESSAGE, FORGOT_WINDOW_SECONDS,
     GEOCODE_ATTEMPT_LIMIT, GEOCODE_LIMIT_MESSAGE, GEOCODE_WINDOW_SECONDS,
+    INVITE_REQUEST_ATTEMPT_LIMIT, INVITE_REQUEST_LIMIT_MESSAGE, INVITE_REQUEST_WINDOW_SECONDS,
     LOGIN_ATTEMPT_LIMIT, LOGIN_LIMIT_MESSAGE, LOGIN_WINDOW_SECONDS,
-    PASSWORD_MIN_LENGTH, PASSWORD_RULE, SIGNUP_ATTEMPT_LIMIT,
+    PASSWORD_MIN_LENGTH, PASSWORD_RULE, SHOP_REQUEST_ATTEMPT_LIMIT,
+    SHOP_REQUEST_LIMIT_MESSAGE, SHOP_REQUEST_WINDOW_SECONDS, SIGNUP_ATTEMPT_LIMIT,
     SIGNUP_WINDOW_SECONDS, agreement_text,
     address_needs_confirmation, addresses_match, address_problem, app_link, billing_view,
     booking_gate, canonical_email, card_on_file_facts, duplicate_fields, invite_email_html, invite_register_url,
@@ -115,13 +116,13 @@ from onboarding import (
     reused_shop_pin, sender_email_problem, shop_card_backfill, shop_contact_errors,
     welcome_email_html,
 )
-from owner_reads import owner_documents, public_invite
+from owner_reads import owner_documents, public_invite, slice_page
 from client_views import public_shop as client_shop, public_shop_user, public_staff
 # Invite, reset, and portal links. A blank FRONTEND_URL uses the public site.
 FRONTEND_URL = resolve_frontend_url(_env("FRONTEND_URL"), PUBLIC_SITE_URL)
 from billing import (
     CHARGE_MODE, INVOICE_MODE, TRIP_FEE_REASONS, amount_due, apply_late_fee, apply_trip_fee_only,
-    billing_plan, invoice_due_on, is_paid, payment_mode, set_outside_service_area,
+    billing_plan, has_invoice, invoice_due_on, is_paid, payment_mode, set_outside_service_area,
     treat_decline_as_invoice,
 )
 from warranty import (
@@ -129,10 +130,10 @@ from warranty import (
     priced_warranty, validate_original,
 )
 from payments import (
-    CardSetupError,
+    CardSetupError, PayableInvoiceError,
     charge_job as stripe_charge_job,
     create_anonymous_setup_intent, create_checkout_setup, create_customer as stripe_create_customer,
-    create_job_invoice, create_late_fee_invoice, create_setup_intent,
+    create_job_invoice, create_late_fee_invoice, create_paid_job_invoice, create_setup_intent,
     delete_customer, detach_payment_method,
     mark_invoice_paid_out_of_band, retrieve_setup_checkout, retrieve_setup_intent,
     save_payment_method, verified_card,
@@ -1022,25 +1023,55 @@ async def _latest_scan(job_id: str):
     return None, None, None
 
 
-async def _acquire_xero_lock(job_id: str) -> bool:
+# Long enough for a slow Xero draft (create, PDF, attachments). A deploy that
+# kills the process leaves the lock until this window passes. 3 minutes was
+# short enough for a second run to start and file another draft.
+XERO_DRAFT_LOCK_MINUTES = 15
+
+
+async def _acquire_xero_lock(job_id: str) -> Optional[str]:
+    """Take the draft lock. The returned token is the only key that can release it."""
+    token = gen_id()
     now = now_utc()
-    stale = iso(now - timedelta(minutes=3))
+    stale = iso(now - timedelta(minutes=XERO_DRAFT_LOCK_MINUTES))
     res = await db.jobs.update_one(
         {"id": job_id, "$or": [
             {"xero_draft_lock": {"$exists": False}},
             {"xero_draft_lock": None},
+            {"xero_draft_lock": ""},
             {"xero_draft_lock_at": {"$lt": stale}},
         ]},
-        {"$set": {"xero_draft_lock": "open", "xero_draft_lock_at": iso(now)}},
+        {"$set": {"xero_draft_lock": token, "xero_draft_lock_at": iso(now)}},
     )
-    return res.modified_count == 1
+    if getattr(res, "modified_count", 0) != 1:
+        return None
+    return token
 
 
-async def _release_xero_lock(job_id: str) -> None:
+async def _release_xero_lock(job_id: str, token: Optional[str] = None) -> None:
+    """Release the lock only when this run still owns it."""
+    if not token:
+        return
     await db.jobs.update_one(
-        {"id": job_id},
+        {"id": job_id, "xero_draft_lock": token},
         {"$unset": {"xero_draft_lock": "", "xero_draft_lock_at": ""}},
     )
+
+
+async def _save_xero_invoice_id(job_id: str, state: dict) -> None:
+    """Persist the invoice id before attachments, so a crash cannot file a second draft."""
+    invoice_id = (state or {}).get("invoice_id")
+    if not job_id or not invoice_id:
+        return
+    stored = dict(state or {})
+    stored.pop("contact_id_to_save", None)
+    await db.jobs.update_one({"id": job_id}, {"$set": {
+        "xero_invoice_id": invoice_id,
+        "xero_invoice_number": stored.get("invoice_number"),
+        "xero_invoice_url": stored.get("url"),
+        "xero_draft_state": stored,
+        "updated_at": iso(now_utc()),
+    }})
 
 
 async def _save_xero_result(job: dict, shop: dict, result: dict) -> None:
@@ -1175,7 +1206,8 @@ async def create_invoice_for_job(job_id: str) -> dict:
         }
         await _notify_maddy(job, shop, result)
         return public_xero(result)
-    if not await _acquire_xero_lock(job_id):
+    lock_token = await _acquire_xero_lock(job_id)
+    if not lock_token:
         fresh = await db.jobs.find_one({"id": job_id}, {"_id": 0}) or {}
         if draft_is_finished(state_from_job(fresh)):
             return _xero_public_from_job(fresh)
@@ -1216,6 +1248,14 @@ async def create_invoice_for_job(job_id: str) -> dict:
         standard = {key: float(value["price"]) for key, value in STANDARD_PRICING.items()}
         special = {key: dict(card) for key, card in SPECIAL_WHOLESALE.items()}
         gateway = HttpXeroGateway(access, owner["xero_tenant_id"], XERO_API_BASE)
+        loop = asyncio.get_running_loop()
+
+        def persist_invoice(snapshot: dict) -> None:
+            fut = asyncio.run_coroutine_threadsafe(
+                _save_xero_invoice_id(job_id, snapshot), loop,
+            )
+            fut.result(timeout=20)
+
         result = await asyncio.to_thread(
             file_calibration_draft,
             job=job,
@@ -1229,6 +1269,7 @@ async def create_invoice_for_job(job_id: str) -> dict:
             special_rates=special,
             gateway=gateway,
             state=state,
+            persist_invoice=persist_invoice,
         )
         await _save_xero_result(job, shop, result)
         await _notify_maddy(job, shop, result)
@@ -1238,7 +1279,7 @@ async def create_invoice_for_job(job_id: str) -> dict:
             logger.warning("[XERO] job %s needs attention: %s", job_id, result.get("reason"))
         return public_xero(result)
     finally:
-        await _release_xero_lock(job_id)
+        await _release_xero_lock(job_id, lock_token)
 
 # ---------- Constants ----------
 STANDARD_PRICING = {
@@ -1375,7 +1416,9 @@ class JobEditIn(BaseModel):
     warranty_of_job_id: Optional[str] = None
 
 class JobStatusUpdate(BaseModel):
-    status: Literal["driving", "on_site", "complete", "cancelled"]
+    # complete is not a status flip. Completing a job goes through /jobs/{id}/complete,
+    # which prices the job, files the invoice, and charges.
+    status: Literal["driving", "on_site", "cancelled"]
 
 class JobComplete(BaseModel):
     result: Literal["pass", "fail"]
@@ -1552,12 +1595,10 @@ class AcceptChargeIn(BaseModel):
 # ---------- Auth routes ----------
 @api.post("/auth/login", response_model=TokenOut)
 async def login(data: LoginIn, request: Request):
-    _attempt_limited(
-        request, "staff-login", LOGIN_ATTEMPT_LIMIT, LOGIN_WINDOW_SECONDS,
-        LOGIN_LIMIT_MESSAGE, identity=data.email,
-    )
+    _login_blocked(request, "staff-login", data.email)
     tech = await db.technicians.find_one({"email": data.email.lower()})
     if not tech or not verify_password(data.password, tech.get("password_hash", "")):
+        _note_login_failure(request, "staff-login", data.email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not tech.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is disabled")
@@ -1926,6 +1967,7 @@ def shop_price_for(shop: dict, cal_type: str) -> float:
 
     auto follows the shop name (Real Fast, Preferred, custom, otherwise standard).
     An explicit wholesale_schedule of standard, realfast, preferred, or custom wins.
+    A public signup or shop request does not inherit Real Fast or Preferred by name.
     """
     standard = {key: float(value["price"]) for key, value in STANDARD_PRICING.items()}
     try:
@@ -2262,6 +2304,18 @@ async def _send_booking_message(message: dict | None, audience: str = "shop"):
         meta=message.get("meta"),
         reply_to=message.get("reply_to"),
     )
+
+
+async def deliver_shop_email(to, subject, html, kind="transactional", meta=None, reply_to=None):
+    """Shop-audience mail. Held in the outbox while SHOP_EMAILS_ENABLED is off."""
+    return await _send_booking_message({
+        "to": to,
+        "subject": subject,
+        "html": html,
+        "kind": kind,
+        "meta": meta,
+        "reply_to": reply_to,
+    }, "shop")
 
 
 def _portal_job_url(job_id: str) -> str:
@@ -2809,14 +2863,30 @@ async def owner_book_for_shop(shop_id: str, data: BookingIn, tech=Depends(requir
     shop = await db.shops.find_one({"id": shop_id})
     return await _book_job(shop, data)
 
+_SHOP_EDITABLE_STATUSES = frozenset({"booked", "requested"})
+_SHOP_EDIT_LOCKED = "This job can only be edited while it is booked or waiting for approval."
+
+
+def _refuse_locked_shop_edit(job: dict, who: dict) -> None:
+    """Shops can change a job only before anyone starts it. The owner still can."""
+    if who.get("kind") != "shop":
+        return
+    if job.get("status") in _SHOP_EDITABLE_STATUSES:
+        return
+    raise HTTPException(400, _SHOP_EDIT_LOCKED)
+
+
 @api.patch("/portal/jobs/{job_id}")
 async def portal_job_edit(job_id: str, body: JobEditIn, su=Depends(get_current_shop_user)):
     """This shop edits its own job. Price and zone stay owner-only.
 
     A real change emails the shop one update. Date, time, address, and service
-    are checked like a new booking. Owner edits use a different route.
+    are checked like a new booking. Once the job is driving, on site, complete,
+    cancelled, or declined, the shop cannot change it. Owner edits use a
+    different route and are not limited here.
     """
     shop, job = await _job_for_portal_shop(su, job_id)
+    _refuse_locked_shop_edit(job, {"kind": "shop", "id": shop["id"], "name": shop["name"]})
     raw = body.model_dump(exclude_unset=True)
     if "warranty_of_job_id" in raw:
         raise HTTPException(400, "Only the owner can change the warranty link.")
@@ -3121,8 +3191,10 @@ async def _apply_job_edit(job: dict, fields: dict, who: dict) -> dict:
     For a shop, a new date, time, address, or service is checked like a new
     booking. Arrivals before 8:00 AM, and same-day stops past the detour
     limits, become requested. Driving, on site, complete, cancelled, and
-    declined keep their status. The caller sends any mail.
+    declined keep their status, and a shop cannot edit them. The owner can.
+    The caller sends any mail.
     """
+    _refuse_locked_shop_edit(job, who)
     if "job_address" in fields and fields["job_address"] != (job.get("job_address") or ""):
         try:
             geo = await geocode_for_regeocode(fields["job_address"])
@@ -3470,6 +3542,176 @@ async def _notify_payment_failed(job, shop, message: str):
     }})
 
 
+UNKNOWN_CHARGE_MESSAGE = (
+    "Stripe did not confirm whether this charge went through. "
+    "It was not marked as a decline. Check the payment in Stripe before charging again."
+)
+
+
+def _stored_stripe_invoice_id(job) -> str:
+    for key in ("stripe_invoice_id", "invoice_id"):
+        value = str((job or {}).get(key) or "")
+        if value.startswith("in_"):
+            return value
+    return ""
+
+
+async def _remember_unknown_charge(job, message: str, payment_intent_id=None):
+    """An unknown Stripe result stays on the same attempt. It is not a decline."""
+    updates = {
+        "payment_status": "charge_unknown",
+        "charge_reconcile_required": True,
+        "charge_error": message,
+        "charge_error_at": iso(now_utc()),
+    }
+    if payment_intent_id:
+        updates["stripe_payment_intent_id"] = payment_intent_id
+    await db.jobs.update_one({"id": job["id"]}, {"$set": updates})
+    return await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+
+
+async def _file_job_invoice(job, shop, description: str, *, allow_stripe: bool, email_shop: bool) -> dict:
+    """Store the one invoice row for a job.
+
+    allow_stripe is false in charge mode until the card charge has succeeded or
+    declined. A charge that has not finished does not open a payable Stripe invoice.
+    """
+    job_id = job["id"]
+    client = get_stripe() if allow_stripe else None
+    shop_user = await _billing_user_for(job.get("shop_id"))
+    account = billing_view(shop, shop_user)
+    invoice = None
+    if client and account.get("stripe_customer_id"):
+        try:
+            created = await asyncio.to_thread(
+                create_job_invoice, client,
+                customer_id=account["stripe_customer_id"], job=job, description=description,
+                email_customer=shop_emails_enabled() if email_shop else False,
+            )
+            invoice = await _record_local_invoice(
+                job, shop, description, "stripe",
+                stripe_invoice_id=created["stripe_invoice_id"],
+                hosted_url=created.get("hosted_url"),
+                total=created.get("total"),
+            )
+        except Exception as exc:
+            logger.error("[BILLING] Stripe invoice failed for %s (%s)", job_id, type(exc).__name__)
+    if invoice is None:
+        invoice = await _record_local_invoice(job, shop, description, "local")
+    current = await db.jobs.find_one({"id": job_id}, {"_id": 0}) or job
+    status = invoice.get("status") or "open"
+    # The row is inserted as open. Do not copy that back over a job already paid.
+    if status != "paid" and (is_paid(current) or current.get("invoice_status") == "paid"):
+        status = "paid"
+        await _mark_job_invoice_paid(job_id, current.get("charged_at") or iso(now_utc()))
+    due = invoice.get("due_at") or invoice_due_on(current)
+    await db.jobs.update_one({"id": job_id}, {"$set": {
+        "invoice_id": invoice["invoice_id"],
+        "stripe_invoice_id": invoice.get("stripe_invoice_id"),
+        "invoice_status": status,
+        "invoice_url": invoice.get("hosted_url"),
+        "invoice_provider": invoice.get("provider"),
+        "invoice_due_at": due,
+    }})
+    fresh = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+    if email_shop:
+        await _email_proof(fresh, shop, invoice)
+    await send_email(
+        _env("ADMIN_EMAIL", "admin@thecalibrationcrew.us"),
+        f"Invoice — {shop.get('name')}",
+        f"<p>Invoice {invoice['invoice_id']} for {shop.get('name')}, ${amount_due(fresh):.2f}. "
+        f"Mode: {payment_mode(fresh).replace('_', ' ')}.</p>",
+        kind="invoice_notification",
+        meta={"job_id": job_id, "invoice_id": invoice["invoice_id"], "provider": invoice.get("provider")},
+    )
+    return fresh
+
+
+async def _attach_paid_invoice(job, shop, client, account) -> dict:
+    """After the card charge succeeds, record a paid invoice. Never leave one payable."""
+    if _stored_stripe_invoice_id(job):
+        return job
+    description = job.get("billing_description") or job.get("calibration_label") or "ADAS calibration"
+    created = None
+    left_payable = False
+    if client and account.get("stripe_customer_id"):
+        try:
+            created = await asyncio.to_thread(
+                create_paid_job_invoice, client,
+                customer_id=account["stripe_customer_id"], job=job, description=description,
+            )
+        except PayableInvoiceError as exc:
+            logger.error(
+                "[CHARGE] job %s paid invoice was not recorded (voided=%s)",
+                job["id"], exc.voided,
+            )
+            if not exc.voided:
+                left_payable = True
+                await db.jobs.update_one({"id": job["id"]}, {"$set": {
+                    "charge_reconcile_required": True,
+                    "stripe_invoice_id": exc.invoice_id,
+                    "invoice_url": None,
+                }})
+        except Exception as exc:
+            logger.error("[CHARGE] job %s paid invoice was not recorded (%s)", job["id"], type(exc).__name__)
+    if created:
+        invoice = await _record_local_invoice(
+            job, shop, description, "stripe",
+            stripe_invoice_id=created["stripe_invoice_id"],
+            hosted_url=created.get("hosted_url"),
+            total=created.get("total"),
+        )
+        paid_at = job.get("charged_at") or iso(now_utc())
+        invoices = getattr(db, "job_invoices", None)
+        if invoices is not None:
+            await invoices.update_one({"job_id": job["id"]}, {"$set": {
+                "invoice_id": created["stripe_invoice_id"],
+                "stripe_invoice_id": created["stripe_invoice_id"],
+                "provider": "stripe",
+                "hosted_url": created.get("hosted_url"),
+                "status": "paid",
+                "paid_at": paid_at,
+                "total": created.get("total") if created.get("total") is not None else amount_due(job),
+            }})
+        due = (invoice or {}).get("due_at") or invoice_due_on(job)
+        await db.jobs.update_one({"id": job["id"]}, {"$set": {
+            "invoice_id": created["stripe_invoice_id"],
+            "stripe_invoice_id": created["stripe_invoice_id"],
+            "invoice_status": "paid",
+            "invoice_url": created.get("hosted_url"),
+            "invoice_provider": "stripe",
+            "invoice_due_at": due,
+            "charge_reconcile_required": False,
+        }})
+        fresh = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+        await _email_proof(fresh, shop, {
+            "hosted_url": created.get("hosted_url"),
+            "invoice_id": created["stripe_invoice_id"],
+        })
+        await send_email(
+            _env("ADMIN_EMAIL", "admin@thecalibrationcrew.us"),
+            f"Invoice — {shop.get('name')}",
+            f"<p>Invoice {created['stripe_invoice_id']} for {shop.get('name')}, ${amount_due(fresh):.2f}. "
+            f"Paid by card.</p>",
+            kind="invoice_notification",
+            meta={"job_id": job["id"], "invoice_id": created["stripe_invoice_id"], "provider": "stripe"},
+        )
+        return fresh
+    if left_payable or getattr(db, "job_invoices", None) is None:
+        return await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+    invoice = await _record_local_invoice(job, shop, description, "local", total=amount_due(job))
+    paid_at = job.get("charged_at") or iso(now_utc())
+    await _mark_job_invoice_paid(job["id"], paid_at)
+    due = invoice.get("due_at") or invoice_due_on(job)
+    await db.jobs.update_one({"id": job["id"]}, {"$set": {
+        "invoice_id": invoice["invoice_id"],
+        "invoice_status": "paid",
+        "invoice_provider": invoice.get("provider") or "local",
+        "invoice_due_at": due,
+    }})
+    return await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+
+
 async def _charge_saved_card(job, shop) -> dict:
     """Off-session charge. Refuses when the job is already paid. One Stripe key per attempt."""
     plan = billing_plan(job)
@@ -3520,34 +3762,16 @@ async def _charge_saved_card(job, shop) -> dict:
         logger.warning("[CHARGE] job %s declined: %s", job["id"], message)
         return failed
     except stripe_sdk.error.StripeError as exc:
-        message = getattr(exc, "user_message", None) or str(exc)
-        await db.jobs.update_one({"id": job["id"]}, {"$set": {
-            "payment_status": "payment_failed",
-            "charge_error": message,
-            "charge_error_at": iso(now_utc()),
-            "charge_attempts": int(job.get("charge_attempts") or 0) + 1,
-        }})
-        failed = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
-        await _set_unresolved_charge(job.get("shop_id"), True)
-        await _notify_payment_failed(failed, shop, message)
-        logger.error("[CHARGE] job %s failed: %s", job["id"], message)
-        return failed
+        # Connection, API, rate-limit, and idempotency errors are not declines.
+        # The same attempt key is kept so a retry cannot create a second charge.
+        logger.error("[CHARGE] job %s outcome unknown (%s)", job["id"], type(exc).__name__)
+        return await _remember_unknown_charge(job, UNKNOWN_CHARGE_MESSAGE)
     if result.get("outcome") != "succeeded":
-        message = result.get("message") or "Card requires authentication."
-        declined = treat_decline_as_invoice(job)
-        await db.jobs.update_one({"id": job["id"]}, {"$set": {
-            "payment_status": "payment_failed",
-            "payment_mode": declined["payment_mode"],
-            "invoiced_after_decline": True,
-            "charge_error": message,
-            "charge_error_at": iso(now_utc()),
-            "stripe_payment_intent_id": result.get("payment_intent_id"),
-            "charge_attempts": int(job.get("charge_attempts") or 0) + 1,
-        }})
-        failed = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
-        await _set_unresolved_charge(job.get("shop_id"), True)
-        await _notify_payment_failed(failed, shop, message)
-        return failed
+        detail = result.get("message") or "Stripe returned a payment that is not paid."
+        logger.error("[CHARGE] job %s outcome unknown (%s)", job["id"], result.get("status"))
+        return await _remember_unknown_charge(
+            job, f"{UNKNOWN_CHARGE_MESSAGE} {detail}", result.get("payment_intent_id"),
+        )
     await _set_unresolved_charge(job.get("shop_id"), False)
     paid_at = iso(now_utc())
     await db.jobs.update_one({"id": job["id"]}, {"$set": {
@@ -3558,17 +3782,25 @@ async def _charge_saved_card(job, shop) -> dict:
         "stripe_payment_intent_id": result.get("payment_intent_id"),
         "charged_amount": amount_due(job),
         "charge_error": None,
+        "charge_reconcile_required": False,
         "updated_at": paid_at,
     }})
     await _mark_job_invoice_paid(job["id"], paid_at)
     paid = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
     for invoice_id in (paid.get("stripe_invoice_id"), paid.get("stripe_late_fee_invoice_id")):
-        if not invoice_id:
+        if not invoice_id or not str(invoice_id).startswith("in_"):
             continue
         try:
             await asyncio.to_thread(mark_invoice_paid_out_of_band, client, invoice_id, job["id"])
         except Exception as exc:
-            logger.warning("[CHARGE] could not mark invoice %s paid out of band: %s", invoice_id, exc)
+            logger.warning("[CHARGE] could not mark invoice %s paid out of band (%s)", invoice_id, type(exc).__name__)
+            await db.jobs.update_one({"id": job["id"]}, {"$set": {
+                "charge_reconcile_required": True,
+                "invoice_url": None,
+            }})
+    paid = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+    if not _stored_stripe_invoice_id(paid):
+        paid = await _attach_paid_invoice(paid, shop, client, account)
     logger.info("[CHARGE] job %s charged %s", job["id"], result.get("payment_intent_id"))
     receipt_to = (shop_user or {}).get("email") or shop.get("contact_email")
     if receipt_to:
@@ -3584,9 +3816,12 @@ async def _charge_saved_card(job, shop) -> dict:
 
 
 async def _settle_completed_job(job_id: str) -> dict:
-    """Create at most one invoice, then charge only in charge-on-completion mode.
+    """Invoice a held job, or charge a charge-mode job before any payable invoice.
 
     A free warranty redo records why the card was not charged and stops there.
+    Charge mode charges first. A paid invoice is recorded only after that charge
+    succeeds. A decline is the point a payable invoice is opened. An unknown
+    Stripe result opens nothing.
     """
     job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
     if job and job.get("warranty_eligible"):
@@ -3599,53 +3834,35 @@ async def _settle_completed_job(job_id: str) -> dict:
     shop = await db.shops.find_one({"id": job["shop_id"]}) or {"name": job.get("shop_name"), "id": job.get("shop_id")}
     plan = billing_plan(job)
     description = job.get("billing_description") or job.get("calibration_label") or "ADAS calibration"
+    if payment_mode(job) == CHARGE_MODE and plan["charge"]:
+        if not billing_enabled():
+            await db.jobs.update_one({"id": job_id}, {"$set": {
+                "payment_status": "not_charged",
+                "charge_skipped": "BILLING_ENABLED is off",
+            }})
+            logger.info("[BILLING] skipped automatic charge for job %s. BILLING_ENABLED is off.", job_id)
+            job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+            if plan["create_invoice"]:
+                await _file_job_invoice(job, shop, description, allow_stripe=False, email_shop=False)
+            return await db.jobs.find_one({"id": job_id}, {"_id": 0})
+        charged = await _charge_saved_card(job, shop)
+        if charged.get("invoiced_after_decline") and not has_invoice(charged):
+            await _file_job_invoice(charged, shop, description, allow_stripe=True, email_shop=True)
+        return await db.jobs.find_one({"id": job_id}, {"_id": 0})
     if plan["create_invoice"]:
-        client = get_stripe()
-        shop_user = await _billing_user_for(job.get("shop_id"))
-        account = billing_view(shop, shop_user)
-        invoice = None
-        if client and account.get("stripe_customer_id"):
-            try:
-                created = await asyncio.to_thread(
-                    create_job_invoice, client,
-                    customer_id=account["stripe_customer_id"], job=job, description=description,
-                    email_customer=shop_emails_enabled(),
-                )
-                invoice = await _record_local_invoice(
-                    job, shop, description, "stripe",
-                    stripe_invoice_id=created["stripe_invoice_id"],
-                    hosted_url=created.get("hosted_url"),
-                    total=created.get("total"),
-                )
-            except Exception as exc:
-                logger.error("[BILLING] Stripe invoice failed for %s: %s", job_id, exc)
-        if invoice is None:
-            invoice = await _record_local_invoice(job, shop, description, "local")
-        current = await db.jobs.find_one({"id": job_id}, {"_id": 0}) or job
-        status = invoice.get("status") or "open"
-        # The row is inserted as open. Do not copy that back over a job already paid.
-        if status != "paid" and (is_paid(current) or current.get("invoice_status") == "paid"):
-            status = "paid"
-            await _mark_job_invoice_paid(job_id, current.get("charged_at") or iso(now_utc()))
-        due = invoice.get("due_at") or invoice_due_on(current)
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "invoice_id": invoice["invoice_id"],
-            "stripe_invoice_id": invoice.get("stripe_invoice_id"),
-            "invoice_status": status,
-            "invoice_url": invoice.get("hosted_url"),
-            "invoice_provider": invoice.get("provider"),
-            "invoice_due_at": due,
-        }})
+        if is_paid(job):
+            # The card already went through. Record a paid invoice, not a second bill.
+            client = get_stripe()
+            shop_user = await _billing_user_for(job.get("shop_id"))
+            account = billing_view(shop, shop_user)
+            if not _stored_stripe_invoice_id(job):
+                await _attach_paid_invoice(job, shop, client, account)
+            job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+            if not has_invoice(job):
+                await _file_job_invoice(job, shop, description, allow_stripe=False, email_shop=False)
+        else:
+            await _file_job_invoice(job, shop, description, allow_stripe=True, email_shop=True)
         job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-        await _email_proof(job, shop, invoice)
-        await send_email(
-            _env("ADMIN_EMAIL", "admin@thecalibrationcrew.us"),
-            f"Invoice — {shop.get('name')}",
-            f"<p>Invoice {invoice['invoice_id']} for {shop.get('name')}, ${amount_due(job):.2f}. "
-            f"Mode: {payment_mode(job).replace('_', ' ')}.</p>",
-            kind="invoice_notification",
-            meta={"job_id": job_id, "invoice_id": invoice["invoice_id"], "provider": invoice.get("provider")},
-        )
     else:
         due = invoice_due_on(job)
         row = await db.job_invoices.find_one({"job_id": job_id}, {"_id": 0})
@@ -3654,17 +3871,7 @@ async def _settle_completed_job(job_id: str) -> dict:
         if row is not None and due and not job.get("invoice_due_at"):
             await db.jobs.update_one({"id": job_id}, {"$set": {"invoice_due_at": due}})
             job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-    if billing_plan(job)["charge"]:
-        if not billing_enabled():
-            await db.jobs.update_one({"id": job_id}, {"$set": {
-                "payment_status": "not_charged",
-                "charge_skipped": "BILLING_ENABLED is off",
-            }})
-            logger.info("[BILLING] skipped automatic charge for job %s. BILLING_ENABLED is off.", job_id)
-            job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-        else:
-            job = await _charge_saved_card(job, shop)
-    return job
+    return await db.jobs.find_one({"id": job_id}, {"_id": 0})
 
 
 def _job_already_billed(job: dict) -> bool:
@@ -3734,9 +3941,8 @@ async def charge_trip_fee_only(job_id: str, body: TripFeeIn, tech=Depends(requir
     return {"job": fresh}
 
 
-@api.post("/jobs/{job_id}/charge-card")
-async def charge_card_now(job_id: str, tech=Depends(require_owner)):
-    """Owner charges the saved card for an invoiced job, or retries a failed charge."""
+async def _owner_charge_saved_card(job_id: str) -> dict:
+    """The one owner charge. Money → Charges and Charge card now both use it."""
     job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
     if not job:
         raise HTTPException(404, "Job not found")
@@ -3746,13 +3952,22 @@ async def charge_card_now(job_id: str, tech=Depends(require_owner)):
     if job.get("charged_at") or job.get("payment_status") in ("paid", "succeeded"):
         raise HTTPException(400, "This job is already paid.")
     shop = await db.shops.find_one({"id": job["shop_id"]}) or {"name": job.get("shop_name"), "id": job.get("shop_id")}
-    # Treat a held invoice as chargeable for this explicit button without flipping the stored mode
-    # until the charge succeeds. billing_plan only charges charge_on_completion, so force that view.
-    payable = {**job, "payment_mode": CHARGE_MODE}
-    fresh = await _charge_saved_card(payable, shop)
+    # A held invoice stays in invoice mode until this charge succeeds. billing_plan
+    # only charges charge_on_completion, so this explicit button uses that view.
+    fresh = await _charge_saved_card({**job, "payment_mode": CHARGE_MODE}, shop)
+    if fresh.get("charged_at") or fresh.get("payment_status") in ("paid", "succeeded"):
+        return fresh
+    if fresh.get("charge_reconcile_required") or fresh.get("payment_status") == "charge_unknown":
+        raise HTTPException(409, fresh.get("charge_error") or UNKNOWN_CHARGE_MESSAGE)
     if fresh.get("payment_status") == "payment_failed":
         raise HTTPException(402, fresh.get("charge_error") or "The card was not charged.")
-    return {"job": fresh}
+    raise HTTPException(402, fresh.get("charge_error") or "The card was not charged.")
+
+
+@api.post("/jobs/{job_id}/charge-card")
+async def charge_card_now(job_id: str, tech=Depends(require_owner)):
+    """Owner charges the saved card for an invoiced job, or retries a failed charge."""
+    return {"job": await _owner_charge_saved_card(job_id)}
 
 
 @api.post("/jobs/{job_id}/complete")
@@ -4705,13 +4920,14 @@ async def resend_invite(invite_id: str, tech=Depends(require_owner)):
     return public_invite(await _issue_invite(shop, old["recipient_email"], previous_id=invite_id))
 
 @api.get("/invites")
-async def list_invites(tech=Depends(require_owner)):
-    """Every invite, newest first. The raw token is not included."""
-    invites = await owner_documents(db.invites, limit=200, sort_key="created_at", reverse=True)
+async def list_invites(page: int = 1, page_size: int = 50, tech=Depends(require_owner)):
+    """Every invite, newest first, one page at a time. The raw token is not included."""
+    invites = await owner_documents(db.invites, limit=None, sort_key="created_at", reverse=True)
     rows = [public_invite(row) for row in invites]
+    page_rows, total, page, page_size = slice_page(rows, page, page_size)
     held = sum(1 for row in rows if row.get("email_status") == "held")
-    logger.info("[INVITES] owner list %s held %s", len(rows), held)
-    return rows
+    logger.info("[INVITES] owner list %s held %s", total, held)
+    return {"invites": page_rows, "total": total, "page": page, "page_size": page_size}
 
 def _invite_unusable(inv: dict) -> Optional[dict]:
     if inv.get("status") == "revoked":
@@ -4743,7 +4959,11 @@ async def public_invite_lookup(token: str):
 
 
 @api.post("/public/invites/{token}/request-new")
-async def request_new_invite(token: str):
+async def request_new_invite(token: str, request: Request):
+    _attempt_limited(
+        request, "invite-request", INVITE_REQUEST_ATTEMPT_LIMIT, INVITE_REQUEST_WINDOW_SECONDS,
+        INVITE_REQUEST_LIMIT_MESSAGE,
+    )
     inv = await db.invites.find_one({"token": token})
     if not inv:
         raise HTTPException(404, "Invitation not found")
@@ -5135,12 +5355,10 @@ async def portal_stripe_setup_status(session_id: str, su=Depends(get_current_sho
 
 @api.post("/portal/auth/login")
 async def portal_login(body: ShopUserLoginIn, request: Request):
-    _attempt_limited(
-        request, "portal-login", LOGIN_ATTEMPT_LIMIT, LOGIN_WINDOW_SECONDS,
-        LOGIN_LIMIT_MESSAGE, identity=body.email,
-    )
+    _login_blocked(request, "portal-login", body.email)
     su = await db.shop_users.find_one({"email": body.email.lower()})
     if not su or not verify_password(body.password, su.get("password_hash", "")):
+        _note_login_failure(request, "portal-login", body.email)
         raise HTTPException(401, "Invalid email or password")
     if not su.get("is_active", True):
         raise HTTPException(403, "Account disabled")
@@ -5237,13 +5455,39 @@ def _attempt_limited(
     request: Request, kind: str, limit: int, window_seconds: int, message: str,
     identity: Optional[str] = None,
 ) -> None:
-    """The signup limiter, counted per network and, when it matters, per email."""
+    """Counted per network and, when it matters, per email. Every call counts."""
     ip = _client_ip(request) or "unknown"
     if rate_limit_exceeded(f"{kind}:ip:{ip}", limit=limit, window_seconds=window_seconds):
         raise HTTPException(status_code=429, detail=message)
     ident = (identity or "").strip().lower()
     if ident and rate_limit_exceeded(f"{kind}:id:{ident}", limit=limit, window_seconds=window_seconds):
         raise HTTPException(status_code=429, detail=message)
+
+
+def _login_bucket(request: Request, kind: str, email: str) -> str:
+    """Wrong passwords for this email from this network. Not the email alone."""
+    ip = _client_ip(request) or "unknown"
+    ident = (email or "").strip().lower()
+    return f"{kind}:{ip}:{ident}"
+
+
+def _login_blocked(request: Request, kind: str, email: str) -> None:
+    """Stop a network that already failed too often. Does not count this call."""
+    if rate_limit_exceeded(
+        _login_bucket(request, kind, email),
+        limit=LOGIN_ATTEMPT_LIMIT,
+        window_seconds=LOGIN_WINDOW_SECONDS,
+        record=False,
+    ):
+        raise HTTPException(status_code=429, detail=LOGIN_LIMIT_MESSAGE)
+
+
+def _note_login_failure(request: Request, kind: str, email: str) -> None:
+    rate_limit_exceeded(
+        _login_bucket(request, kind, email),
+        limit=LOGIN_ATTEMPT_LIMIT,
+        window_seconds=LOGIN_WINDOW_SECONDS,
+    )
 
 
 def _signup_limited(request: Request, kind: str, limit: int) -> None:
@@ -5431,6 +5675,7 @@ async def public_create_shop(body: PublicShopIn, request: Request):
         "place_id": body.place_id,
         "booking_link_token": secrets.token_hex(16),
         "pricing_tier": "standard",
+        "wholesale_schedule": "standard",
         "terms_signed_at": signed_at,
         "terms_signed_by": body.terms_signature.strip(),
         "requires_billing_setup": True,
@@ -5545,7 +5790,11 @@ async def public_contact(body: ContactIn, request: Request):
 
 
 @api.post("/public/shop-requests")
-async def create_shop_request(body: ShopRequestIn):
+async def create_shop_request(body: ShopRequestIn, request: Request):
+    _attempt_limited(
+        request, "shop-request", SHOP_REQUEST_ATTEMPT_LIMIT, SHOP_REQUEST_WINDOW_SECONDS,
+        SHOP_REQUEST_LIMIT_MESSAGE,
+    )
     if not (body.contact_name or "").strip():
         raise HTTPException(400, {"contact_name": "Contact name is required."})
     errors = shop_contact_errors(
@@ -5612,17 +5861,18 @@ def _public_shop_request(doc: dict) -> dict:
 
 
 @api.get("/shop-requests")
-async def list_shop_requests(tech=Depends(require_owner)):
+async def list_shop_requests(page: int = 1, page_size: int = 50, tech=Depends(require_owner)):
     """Every shop account request, newest first.
 
     Do not sort inside the query. A sorted find can use an index and leave out
     documents that are not in that index, which is an empty page for the owner
     even though the insert succeeded. Read the collection, then order here.
     """
-    docs = await owner_documents(db.shop_requests, limit=200, sort_key="created_at", reverse=True)
+    docs = await owner_documents(db.shop_requests, limit=None, sort_key="created_at", reverse=True)
     rows = [_public_shop_request(doc) for doc in docs]
-    logger.info("[SHOP REQUEST] owner list %s", len(rows))
-    return rows
+    page_rows, total, page, page_size = slice_page(rows, page, page_size)
+    logger.info("[SHOP REQUEST] owner list %s", total)
+    return {"requests": page_rows, "total": total, "page": page, "page_size": page_size}
 
 
 @api.post("/shop-requests/{request_id}/approve")
@@ -5644,6 +5894,15 @@ async def approve_shop_request(request_id: str, tech=Depends(require_owner)):
         "in_metro": True, "fallback": False,
     }
     shop = _shop_document(data, geo)
+    # The owner approved an account, not another shop's card or Xero contact.
+    # A name already on file is a second location, so completion will not
+    # file the draft under that shop. The owner sets the card and the contact.
+    shop["pricing_tier"] = "standard"
+    shop["wholesale_schedule"] = "standard"
+    shop["signup_source"] = "shop_request"
+    shops, users = await _duplicate_lists()
+    if "name" in duplicate_fields(shop.get("name"), shop.get("contact_email"), shops, users):
+        shop["second_location"] = True
     await db.shops.insert_one(shop.copy())
     invite = await _issue_invite(shop, req["email"])
     await db.shop_requests.update_one({"id": request_id}, {"$set": {
@@ -5830,14 +6089,6 @@ async def portal_document_download(job_id: str, doc_id: str, su=Depends(get_curr
     return Response(content=binary, media_type=doc.get("content_type", "application/octet-stream"),
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
 
-def _block_coord(value):
-    """About a block. Three decimal degrees is roughly 100 meters."""
-    try:
-        return round(float(value), 3)
-    except (TypeError, ValueError):
-        return None
-
-
 def _route_sort_key(job: dict):
     sequence = job.get("sequence_order")
     return (sequence is None, sequence if sequence is not None else 0, job.get("scheduled_start") or "")
@@ -5846,15 +6097,13 @@ def _route_sort_key(job: dict):
 def _other_stop(job: dict, route_order: int) -> dict:
     """A stop on the owner's route that belongs to another shop.
 
-    The pin can be drawn. Nothing that names the shop, the customer, the
-    vehicle, or the exact address is included, and the job id is left off.
+    The shop day view shows the time window only. Coordinates, the shop, the
+    customer, the vehicle, the address, and the job id are left off.
     """
     return {
         "route_order": route_order,
         "arrival_start": job.get("scheduled_start"),
         "arrival_end": job.get("scheduled_end"),
-        "job_lat": _block_coord(job.get("job_lat")),
-        "job_lng": _block_coord(job.get("job_lng")),
     }
 
 
@@ -5863,8 +6112,7 @@ async def portal_day_map(date_str: Optional[str] = None, su=Depends(get_current_
     """Every stop on the owner's route for one America/Phoenix civil date.
 
     Omitted, `date_str` is today's Phoenix date. This shop's jobs are returned
-    in full. Another shop's stop is a time window, a route position, and a
-    coordinate rounded to about a block.
+    in full. Another shop's stop is a time window and a route position.
     """
     if date_str:
         d = datetime.strptime(date_str, "%Y-%m-%d").date()
@@ -5948,78 +6196,12 @@ async def charge_queue(tech=Depends(require_owner)):
 
 @api.post("/charge-queue/{job_id}/charge")
 async def charge_job(job_id: str, tech=Depends(require_owner)):
-    """Charge a completed job's card on file — off-session, idempotent per job.
+    """Charge a completed job's card on file. Same path as Charge card now.
 
-    Falls back to a clear error (never a silent failure) when Stripe isn't configured, the shop
-    has no card on file, or the card is declined. Never fails a booking flow — this is an
-    owner-initiated action from the Charge Queue, not something automatic.
+    The amount includes a late fee. The idempotency key is per attempt. A decline
+    marks the invoice path; an unknown Stripe result does not.
     """
-    job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-    if not job:
-        raise HTTPException(404, "Job not found")
-    shop = await db.shops.find_one({"id": job["shop_id"]}, {"_id": 0}) or {}
-    shop_user = await _billing_user_for(job["shop_id"])
-    account = billing_view(shop, shop_user)
-    reason = chargeable_reason(job, account)
-    if reason:
-        raise HTTPException(400, reason)
-    if not stripe_configured():
-        raise HTTPException(400, "Stripe is not configured with a test key. A live key stays unused until BILLING_ENABLED is on.")
-
-    try:
-        # Confirms the saved card. Do not pass payment_method_types: the pinned
-        # Stripe API version rejects that parameter.
-        pi = await asyncio.to_thread(
-            stripe_sdk.PaymentIntent.create,
-            amount=cents(job["price"]), currency="usd",
-            customer=account["stripe_customer_id"],
-            payment_method=account["stripe_payment_method_id"],
-            off_session=True, confirm=True,
-            description=(f"CalibrationOS — {job.get('calibration_label', 'ADAS Calibration')} — "
-                         f"{job.get('vehicle_year')} {job.get('vehicle_make')} {job.get('vehicle_model')}"),
-            receipt_email=None,
-            metadata={"job_id": job_id, "shop_id": job["shop_id"]},
-            # Stable per job so a double-click or a retried request can't double-charge — Stripe
-            # serializes/dedupes concurrent requests sharing an idempotency key on its own.
-            idempotency_key=f"charge-job-{job_id}",
-        )
-    except stripe_sdk.error.CardError as e:
-        # decline_code lives on the nested error object (e.error), not on the exception itself
-        decline_code = getattr(e.error, "decline_code", None) if e.error else None
-        msg = decline_message(e.code, decline_code)
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "charge_error": msg, "charge_error_at": iso(now_utc()),
-        }})
-        logger.warning(f"[CHARGE] job {job_id} declined: {msg}")
-        raise HTTPException(402, msg)
-    except stripe_sdk.error.StripeError as e:
-        msg = f"Stripe error: {getattr(e, 'user_message', None) or str(e)}"
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "charge_error": msg, "charge_error_at": iso(now_utc()),
-        }})
-        logger.error(f"[CHARGE] job {job_id} failed: {msg}")
-        raise HTTPException(502, msg)
-
-    result = interpret_payment_intent(pi)
-    if result["outcome"] != "succeeded":
-        msg = result.get("message", "Charge did not complete.")
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "charge_error": msg, "charge_error_at": iso(now_utc()),
-        }})
-        logger.warning(f"[CHARGE] job {job_id} not completed: {result}")
-        raise HTTPException(402, msg)
-
-    await db.jobs.update_one({"id": job_id}, {
-        "$set": {
-            "charged_at": iso(now_utc()),
-            "charge_method": "stripe",
-            "stripe_payment_intent_id": result["payment_intent_id"],
-            "charged_amount": job["price"],
-        },
-        "$unset": {"charge_error": "", "charge_error_at": ""},
-    })
-    logger.info(f"[CHARGE] job {job_id} charged {result['payment_intent_id']} for ${job['price']}")
-    fresh = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+    fresh = await _owner_charge_saved_card(job_id)
     return {"status": "charged", "job": fresh}
 
 @api.post("/charge-queue/{job_id}/skip")
@@ -6043,31 +6225,45 @@ async def skip_charge(job_id: str, body: SkipChargeIn, tech=Depends(require_owne
 
 # ---------- Email log ----------
 @api.get("/email-log")
-async def email_log(tech=Depends(require_owner)):
-    logs = await owner_documents(db.email_log, limit=100, sort_key="sent_at", reverse=True)
+async def email_log(
+    page: int = 1,
+    page_size: int = 50,
+    pending_page: int = 1,
+    tech=Depends(require_owner),
+):
+    logs = await owner_documents(db.email_log, limit=None, sort_key="sent_at", reverse=True)
     pending = await owner_documents(
         db.admin_notifications,
         query={"subject": {"$regex": "^\\[MANUAL SEND\\]"}},
-        limit=50,
+        limit=None,
         sort_key="sent_at",
         reverse=True,
     )
-    logger.info("[EMAIL LOG] owner list sent %s pending %s", len(logs), len(pending))
-    return {"sent": logs, "pending_manual": pending}
+    sent, sent_total, page, page_size = slice_page(logs, page, page_size)
+    pending_rows, pending_total, pending_page, _pending_size = slice_page(pending, pending_page, page_size)
+    logger.info("[EMAIL LOG] owner list sent %s pending %s", sent_total, pending_total)
+    return {
+        "sent": sent,
+        "pending_manual": pending_rows,
+        "sent_total": sent_total,
+        "pending_total": pending_total,
+        "page": page,
+        "page_size": page_size,
+        "pending_page": pending_page,
+    }
 
 @api.get("/email-outbox")
-async def list_email_outbox(tech=Depends(require_owner)):
-    """Read-only list of emails that were held instead of sent."""
+async def list_email_outbox(page: int = 1, page_size: int = 50, tech=Depends(require_owner)):
+    """One page of emails that were held instead of sent. Nothing here sends mail."""
     store = getattr(db, "email_outbox", None)
     if store is None:
-        return []
+        return {"emails": [], "total": 0, "page": 1, "page_size": 50}
     try:
-        rows = await store.find({}, {"_id": 0}).to_list(200)
+        rows = await owner_documents(store, limit=None, sort_key="created_at", reverse=True)
     except Exception as exc:
         logger.warning("email outbox unreadable: %s", exc)
-        return []
-    rows.sort(key=lambda row: row.get("created_at") or "", reverse=True)
-    return [
+        return {"emails": [], "total": 0, "page": 1, "page_size": 50}
+    shown = [
         {
             "id": row.get("id"),
             "to": row.get("to"),
@@ -6077,8 +6273,10 @@ async def list_email_outbox(tech=Depends(require_owner)):
             "audience": row.get("audience"),
             "kind": row.get("kind"),
         }
-        for row in rows[:100]
+        for row in rows
     ]
+    page_rows, total, page, page_size = slice_page(shown, page, page_size)
+    return {"emails": page_rows, "total": total, "page": page, "page_size": page_size}
 
 # ---------- Seed ----------
 async def seed_data():
@@ -6453,6 +6651,93 @@ async def backfill_shop_cards() -> int:
     return updated
 
 
+def _unique_string_index(collection: str, field: str) -> tuple:
+    """One row per string value. Rows missing the field are not in the index.
+
+    A partial filter keeps a blank or missing value from taking the single
+    null slot, which would make the index fail on ordinary incomplete rows.
+    """
+    return (
+        collection,
+        [(field, 1)],
+        {
+            "name": f"{collection}_{field}_unique",
+            "unique": True,
+            "partialFilterExpression": {field: {"$type": "string"}},
+        },
+    )
+
+
+def _query_index(collection: str, keys: list, name: str) -> tuple:
+    """A normal index. Not partial: a partial index used for a sorted find can omit rows."""
+    return (collection, keys, {"name": name})
+
+
+# Identity fields that a double submit can duplicate, plus the lookups the
+# board, the portal, and the scan reader do on every view. create_index is
+# idempotent when the same spec is already there.
+STARTUP_INDEXES = (
+    _unique_string_index("jobs", "id"),
+    _query_index("jobs", [("shop_id", 1), ("scheduled_start", 1)], "jobs_shop_day"),
+    _query_index("jobs", [("scheduled_start", 1)], "jobs_scheduled_start"),
+    _query_index("jobs", [("technician_id", 1), ("scheduled_start", 1)], "jobs_technician_day"),
+    _unique_string_index("shops", "id"),
+    _unique_string_index("shop_users", "id"),
+    _unique_string_index("shop_users", "email"),
+    _query_index("shop_users", [("shop_id", 1)], "shop_users_shop_id"),
+    _unique_string_index("invites", "id"),
+    _unique_string_index("invites", "token"),
+    _unique_string_index("job_invoices", "job_id"),
+    _unique_string_index("xero_invoices", "job_id"),
+    _unique_string_index("vehicles", "id"),
+    _unique_string_index("technicians", "id"),
+    _unique_string_index("technicians", "email"),
+    _unique_string_index("shop_requests", "id"),
+    _unique_string_index("password_resets", "id"),
+    _unique_string_index("password_resets", "token"),
+    _unique_string_index("owner_action_tokens", "id"),
+    _unique_string_index("new_booking_alerts", "id"),
+    _query_index(
+        "new_booking_alerts",
+        [("owner_id", 1), ("seen_at", 1), ("created_at", -1)],
+        "new_booking_alerts_unseen",
+    ),
+    _unique_string_index("documents", "id"),
+    _query_index("documents", [("job_id", 1), ("uploaded_at", -1)], "documents_job_uploaded"),
+    _unique_string_index("days_off", "key"),
+)
+
+
+async def ensure_indexes(database=None) -> list:
+    """Create indexes. One that cannot be built is logged, and boot continues.
+
+    Duplicate rows already in the database make a unique index fail. Those rows
+    are left as they are. The exception text is not logged: it can contain an
+    invite token, a reset token, or an email address.
+    """
+    database = db if database is None else database
+    failed = []
+    for collection_name, keys, options in STARTUP_INDEXES:
+        label = options.get("name") or collection_name
+        collection = getattr(database, collection_name, None)
+        create = getattr(collection, "create_index", None)
+        if not callable(create):
+            failed.append(label)
+            logger.error("[INDEX] %s was not created. %s has no create_index.", label, collection_name)
+            continue
+        try:
+            await create(keys, **options)
+        except Exception as exc:
+            failed.append(label)
+            logger.error(
+                "[INDEX] %s was not created (%s, code %s). Existing rows were left in place.",
+                label, type(exc).__name__, getattr(exc, "code", None),
+            )
+    if not failed:
+        logger.info("[INDEX] %s indexes are in place.", len(STARTUP_INDEXES))
+    return failed
+
+
 @app.on_event("startup")
 async def startup():
     security_self_check()
@@ -6463,6 +6748,10 @@ async def startup():
     except Exception:
         logger.exception("[BILLING] card backfill failed")
     asyncio.create_task(_late_fee_loop())
+    try:
+        await ensure_indexes()
+    except Exception:
+        logger.error("[INDEX] startup indexes stopped early. Boot is continuing.")
     # Essentials rows live up to 7 days. Pro rows set expires_at two hours out and the
     # reader ignores them after that. Drop the old 2-day cached_at TTL if it is still there,
     # because it would delete a 7-day row early. A conflicting drop is not fatal.
@@ -6882,6 +7171,7 @@ if GROWTH_MODULE_ENABLED:
     from growth.routes import build_growth_router
     api.include_router(build_growth_router(
         db=db, require_owner=require_owner, mock_send_sms=mock_send_sms, send_email=send_email,
+        deliver_shop_email=deliver_shop_email,
     ))
 if ASSIST_MODULE_ENABLED:
     from assist.routes import build_assist_router

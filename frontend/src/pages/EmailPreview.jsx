@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
+import ListPager, { asPage } from "../components/ListPager";
+
+const PAGE_SIZE = 50;
 
 function phoenixStamp(iso) {
   if (!iso) return "";
@@ -14,16 +17,38 @@ function phoenixStamp(iso) {
   });
 }
 
+function heldEmailDocument(body) {
+  const message = body || "";
+  return (
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+    + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">"
+    + "<style>html,body{margin:0;background:#2A2E37;}</style>"
+    + `</head><body>${message}</body></html>`
+  );
+}
+
 export default function EmailPreview({ bare = false }) {
   const [rows, setRows] = useState([]);
+  const [meta, setMeta] = useState({ total: 0, page: 1, pageSize: PAGE_SIZE });
+  const [page, setPage] = useState(1);
   const [error, setError] = useState("");
   const [openId, setOpenId] = useState("");
 
   useEffect(() => {
-    api.get("/email-outbox")
-      .then(response => setRows(response.data || []))
+    api.get("/email-outbox", { params: { page, page_size: PAGE_SIZE } })
+      .then(response => {
+        const parsed = asPage(response.data, "emails");
+        if (!parsed) {
+          setRows([]);
+          setError("Couldn't load the email preview.");
+          return;
+        }
+        setRows(parsed.items);
+        setMeta(parsed);
+        setError("");
+      })
       .catch(() => setError("Couldn't load the email preview."));
-  }, []);
+  }, [page]);
 
   return (
     <OwnerPage bare={bare}>
@@ -57,13 +82,30 @@ export default function EmailPreview({ bare = false }) {
                   </button>
                 </div>
                 {open && (
-                  <div style={{ marginTop: 12, fontSize: 14 }} data-testid={`email-preview-body-${row.id}`}
-                    dangerouslySetInnerHTML={{ __html: row.body || "" }} />
+                  <iframe
+                    title={`Held email to ${row.to || "recipient"}`}
+                    // No sandbox tokens: the message cannot run script or reach this page.
+                    sandbox=""
+                    srcDoc={heldEmailDocument(row.body)}
+                    referrerPolicy="no-referrer"
+                    data-testid={`email-preview-body-${row.id}`}
+                    style={{
+                      marginTop: 12,
+                      width: "100%",
+                      height: 600,
+                      border: 0,
+                      borderRadius: 12,
+                      background: "#2A2E37",
+                      display: "block",
+                    }}
+                  />
                 )}
               </article>
             );
           })}
         </div>
+        <ListPager page={meta.page} total={meta.total} pageSize={meta.pageSize}
+          onPage={setPage} testId="email-preview-pager" />
       </div>
     </OwnerPage>
   );

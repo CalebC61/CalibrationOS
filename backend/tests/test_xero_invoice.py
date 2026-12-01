@@ -339,3 +339,37 @@ def test_custom_shop_rate_is_used_when_it_is_not_a_named_schedule():
         "custom_rate_dynamic": 50,
     }
     assert wholesale_amount(preferred, "dynamic", STANDARD, DEFAULT_SPECIAL_RATES) == 75
+
+
+def test_open_signups_do_not_inherit_a_known_shops_card_or_contact():
+    """A typed name is not a rate card and not another shop's Xero contact.
+
+    The owner picks the card, or pastes a contact id / contact name.
+    A brand-new name is still looked up as itself.
+    """
+    preferred = {"name": "Preferred Auto Glass", "signup_source": "self_serve"}
+    request = {"name": "Real Fast Auto Glass", "signup_source": "shop_request"}
+    second = {
+        "name": "Bob's Glass",
+        "signup_source": "self_serve",
+        "second_location": True,
+    }
+    fresh = {"name": "Joe's Glass", "signup_source": "self_serve", "pricing_tier": "standard"}
+    assert rate_schedule_name(preferred) == "standard"
+    assert rate_schedule_name(request) == "standard"
+    assert contact_search_name(preferred) is None
+    assert contact_search_name({"name": "PREFERRED", "signup_source": "self_serve"}) is None
+    assert contact_search_name({"name": "Preferred Auto Glass LLC", "signup_source": "shop_request"}) is None
+    assert contact_search_name(request) is None
+    assert contact_search_name(second) is None
+    assert contact_search_name(fresh) == "Joe's Glass"
+    assert rate_schedule_name(fresh) == "standard"
+    pinned_card = {**preferred, "wholesale_schedule": "preferred"}
+    assert rate_schedule_name(pinned_card) == "preferred"
+    assert wholesale_amount(pinned_card, "dynamic", STANDARD, DEFAULT_SPECIAL_RATES) == 75
+    assert contact_search_name({**preferred, "xero_contact_id": "CID"}) is None
+    assert contact_search_name({
+        **preferred, "xero_contact_name": "Preferred Auto Glass",
+    }) == "Preferred Auto Glass"
+    assert rate_schedule_name({"name": "Preferred Auto Glass"}) == "preferred"
+    assert contact_search_name({"name": "Preferred Auto Glass"}) == "Preferred Auto Glass"
