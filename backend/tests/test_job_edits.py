@@ -944,3 +944,100 @@ def test_early_service_change_goes_back_to_requested(world, week_before_thanksgi
         assert "$175.00" in world["db"].email_outbox.docs[0]["body"]
 
     asyncio.run(run())
+
+
+_LOCKED_SHOP_STATUSES = (
+    "driving", "on_site", "complete", "cancelled", "declined", "dispatched_to_contractor",
+)
+
+
+def test_shop_cannot_edit_a_job_once_it_has_started(world):
+    async def run():
+        async with _client() as client:
+            for status in _LOCKED_SHOP_STATUSES:
+                await world["db"].jobs.update_one({"id": "job-1"}, {"$set": {
+                    "status": status,
+                    "price": 125.0,
+                    "notes": "Gate",
+                    "calibration_type": "static",
+                    "calibration_label": "Static ADAS Calibration",
+                }})
+                world["db"].email_outbox.docs.clear()
+                response = await client.patch(
+                    "/api/portal/jobs/job-1",
+                    headers=_auth(world["shop"]),
+                    json={"calibration_type": "triple", "notes": "cheaper"},
+                )
+                assert response.status_code == 400, status
+                assert response.json()["detail"] == server._SHOP_EDIT_LOCKED
+                stored = await world["db"].jobs.find_one({"id": "job-1"})
+                assert stored["status"] == status
+                assert stored["price"] == 125.0
+                assert stored["calibration_type"] == "static"
+                assert stored["notes"] == "Gate"
+                assert world["db"].email_outbox.docs == []
+                assert world["calls"]["email"] == []
+
+    asyncio.run(run())
+
+
+def test_shop_can_still_edit_a_requested_job(world):
+    async def run():
+        await world["db"].jobs.update_one({"id": "job-1"}, {"$set": {"status": "requested"}})
+        async with _client() as client:
+            response = await client.patch(
+                "/api/portal/jobs/job-1",
+                headers=_auth(world["shop"]),
+                json={"customer_first_name": "Rio"},
+            )
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        assert saved["customer_first_name"] == "Rio"
+        assert saved["status"] == "requested"
+        assert saved["price"] == 125.0
+
+    asyncio.run(run())
+
+
+def test_owner_can_edit_a_completed_job(world):
+    async def run():
+        await world["db"].jobs.update_one({"id": "job-1"}, {"$set": {"status": "complete"}})
+        async with _client() as client:
+            response = await client.patch(
+                "/api/jobs/job-1",
+                headers=_auth(world["owner"]),
+                json={"notes": "Corrected after the visit", "calibration_type": "triple", "price": 185},
+            )
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        assert saved["status"] == "complete"
+        assert saved["notes"] == "Corrected after the visit"
+        assert saved["calibration_type"] == "triple"
+        assert saved["price"] == 185
+
+    asyncio.run(run())
+
+
+def test_apply_job_edit_blocks_a_shop_and_still_allows_the_owner(world):
+    async def run():
+        await world["db"].jobs.update_one({"id": "job-1"}, {"$set": {"status": "on_site", "notes": "Gate"}})
+        job = await world["db"].jobs.find_one({"id": "job-1"})
+        with pytest.raises(server.HTTPException) as caught:
+            await server._apply_job_edit(
+                job, {"notes": "changed", "calibration_type": "triple"},
+                {"kind": "shop", "id": "shop-1", "name": "Glass Co"},
+            )
+        assert caught.value.status_code == 400
+        assert caught.value.detail == server._SHOP_EDIT_LOCKED
+        stored = await world["db"].jobs.find_one({"id": "job-1"})
+        assert stored["notes"] == "Gate"
+        assert stored["calibration_type"] == "static"
+        fresh = await server._apply_job_edit(
+            stored, {"notes": "Owner note"},
+            {"kind": "owner", "id": "tech-1", "name": "Caleb"},
+        )
+        assert fresh["notes"] == "Owner note"
+        assert fresh["status"] == "on_site"
+        assert fresh["price"] == 125.0
+
+    asyncio.run(run())

@@ -15,6 +15,27 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Fixed — shop edits, self-serve rates, and database indexes (2026-12-01)
+A shop can change one of its jobs only while the job is booked or waiting for
+approval. Driving, on site, complete, cancelled, declined, and any other status
+are refused, including a calibration-type change that would reprice the job.
+The owner can still edit those jobs. Cancelling is unchanged.
+
+A shop created from the public signup page, or by approving a shop request, is
+billed on the standard card. The typed name does not grant Real Fast or
+Preferred rates, and it is not rewritten onto a known shop's Xero contact. A
+second location of a name already on file is not filed under that shop's
+contact either. A brand-new name can still be looked up in Xero as itself.
+The owner picks the wholesale card, or pastes a Xero contact id, when a match
+is intentional. Shops the owner created directly still match by name.
+
+Startup creates indexes for the ids, emails, invite tokens, reset tokens, and
+invoice rows that a double submit can duplicate, plus the lookups the board
+and the scan reader use. Unique indexes ignore rows that are missing the
+field. If a unique index cannot be built because duplicate rows are already
+stored, that failure is logged without the row contents and the server still
+starts. Calling it again is safe when the index is already there.
+
 ### Fixed — date-bound job edit tests (2026-12-01)
 Eight tests in `backend/tests/test_job_edits.py` book days in Thanksgiving week
 2026. Once those days passed, four failed with "That date is in the past." on

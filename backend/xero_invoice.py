@@ -140,14 +140,47 @@ def _known_key(value) -> str | None:
     return None
 
 
+# Public signup and an approved shop request. The owner did not pick this shop
+# out of the known list, so the typed name is not a rate card or a Xero contact.
+_OPEN_SIGNUP_SOURCES = frozenset({"self_serve", "shop_request"})
+
+
+def _open_signup(shop: dict) -> bool:
+    return str(shop.get("signup_source") or "").strip().lower() in _OPEN_SIGNUP_SOURCES
+
+
+def _blocks_known_xero_match(shop: dict) -> bool:
+    """True when filing by name would attach another shop's Xero contact.
+
+    A second location already said the name is on file. A known shop name or
+    shop code would be rewritten to that shop's contact. A brand-new name is
+    still looked up as itself.
+    """
+    if not _open_signup(shop):
+        return False
+    if shop.get("second_location"):
+        return True
+    return bool(_known_key(shop.get("shop_code")) or _known_key(shop.get("name")))
+
+
 def contact_search_name(shop: dict | None) -> str | None:
-    """Exact Xero contact name to look up. None when the shop already has an id."""
+    """Exact Xero contact name to look up. None when the shop already has an id.
+
+    An owner-typed xero_contact_name is used as written. A public signup or shop
+    request is not rewritten onto a known shop's contact. The owner pastes the
+    Xero contact id when that match is intentional.
+    """
     shop = shop or {}
     if str(shop.get("xero_contact_id") or "").strip():
         return None
     explicit = str(shop.get("xero_contact_name") or "").strip()
     if explicit:
         return explicit
+    if _blocks_known_xero_match(shop):
+        return None
+    if _open_signup(shop):
+        raw = str(shop.get("name") or "").strip()
+        return raw or None
     for source in (shop.get("shop_code"), shop.get("name")):
         key = _known_key(source)
         if key:
@@ -197,17 +230,19 @@ def rate_schedule_name(shop: dict | None) -> str:
     """standard, realfast, preferred, or custom.
 
     An explicit wholesale_schedule on the shop wins. Otherwise Real Fast and
-    Preferred are recognized by name. Everyone else is standard, and a custom
-    pricing tier uses that shop's own rates.
+    Preferred are recognized by name. A public signup or shop request is not:
+    the owner picks the card. Everyone else is standard, and a custom pricing
+    tier uses that shop's own rates.
     """
     shop = shop or {}
     choice = str(shop.get("wholesale_schedule") or "").strip().lower()
     if choice in {"standard", "realfast", "preferred", "custom"}:
         return choice
-    for source in (shop.get("shop_code"), shop.get("name")):
-        key = _known_key(source)
-        if key in RATE_SCHEDULE_FOR_KEY:
-            return RATE_SCHEDULE_FOR_KEY[key]
+    if not _open_signup(shop):
+        for source in (shop.get("shop_code"), shop.get("name")):
+            key = _known_key(source)
+            if key in RATE_SCHEDULE_FOR_KEY:
+                return RATE_SCHEDULE_FOR_KEY[key]
     if shop.get("pricing_tier") == "custom":
         return "custom"
     return "standard"
