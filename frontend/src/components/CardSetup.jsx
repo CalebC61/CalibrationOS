@@ -3,9 +3,22 @@ import { loadStripe } from "@stripe/stripe-js";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { portalApi } from "../lib/portalApi";
 
-const publishable = process.env.REACT_APP_STRIPE_PUBLISHABLE_KEY || "";
-const livePublishable = publishable.startsWith("pk_live_");
-const stripePromise = publishable && !livePublishable ? loadStripe(publishable) : null;
+export function cardSetupGate(publishableKey, allowLiveFlag) {
+  const key = String(publishableKey || "").trim();
+  const allow = ["1", "true", "yes", "on"].includes(String(allowLiveFlag || "").trim().toLowerCase());
+  if (key.startsWith("pk_live_") && !allow) return "live_blocked";
+  if (!key) return "missing";
+  return "ready";
+}
+
+function stripePromiseFor(publishableKey, allowLiveFlag) {
+  if (cardSetupGate(publishableKey, allowLiveFlag) !== "ready") return null;
+  const key = String(publishableKey || "").trim();
+  if (!stripePromiseFor.cache || stripePromiseFor.cache.key !== key) {
+    stripePromiseFor.cache = { key, promise: loadStripe(key) };
+  }
+  return stripePromiseFor.cache.promise;
+}
 
 const STRIPE_COPY = {
   setup_intent_unexpected_state: "That card is already saved. Submit again to finish creating the shop.",
@@ -169,13 +182,16 @@ function SetupForm({ onSaved }) {
 }
 
 export function CardSetup({ clientSecret, onSaved, bindRef, returnUrl }) {
-  if (livePublishable) {
+  const publishable = process.env.REACT_APP_STRIPE_PUBLISHABLE_KEY || "";
+  const allowLive = process.env.REACT_APP_ALLOW_LIVE_STRIPE || "";
+  if (cardSetupGate(publishable, allowLive) === "live_blocked") {
     return (
       <p className="muted" style={{ fontSize: 14 }} data-testid="stripe-live-blocked">
         This site is using a live Stripe key. Use a pk_test_ key until you turn billing on.
       </p>
     );
   }
+  const stripePromise = stripePromiseFor(publishable, allowLive);
   if (!stripePromise || !clientSecret) {
     return (
       <p className="muted" style={{ fontSize: 14 }}>

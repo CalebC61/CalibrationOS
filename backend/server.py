@@ -80,7 +80,6 @@ def get_stripe():
     return stripe_sdk.StripeClient(key)
 
 
-stripe_sdk.api_key = "sk_test_emergent"
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 SENDER_EMAIL = _env('SENDER_EMAIL', 'onboarding@resend.dev')
 OWNER_PHONE = _env("OWNER_PHONE", "(480) 269-1329")
@@ -100,7 +99,7 @@ from xero_draft import (
 )
 SPECIAL_WHOLESALE = merge_special_rates(None)
 # Card charging (real-if-Stripe-configured — see /charge-queue/{job_id}/charge)
-from charging import cents, chargeable_reason, interpret_payment_intent, decline_message
+from charging import decline_message
 from onboarding import (
     AGREEMENT_PARAGRAPHS, AGREEMENT_SECTIONS, AGREEMENT_VERSION, CARD_SETUP_ATTEMPT_LIMIT,
     CHARGE_ACCEPTANCE_TEXT, CONTACT_ATTEMPT_LIMIT, CONTACT_LIMIT_MESSAGE, CONTACT_WINDOW_SECONDS,
@@ -121,7 +120,7 @@ from client_views import public_shop as client_shop, public_shop_user, public_st
 FRONTEND_URL = resolve_frontend_url(_env("FRONTEND_URL"), PUBLIC_SITE_URL)
 from billing import (
     CHARGE_MODE, INVOICE_MODE, TRIP_FEE_REASONS, amount_due, apply_late_fee, apply_trip_fee_only,
-    billing_plan, invoice_due_on, is_paid, payment_mode, set_outside_service_area,
+    billing_plan, has_invoice, invoice_due_on, is_paid, payment_mode, set_outside_service_area,
     treat_decline_as_invoice,
 )
 from warranty import (
@@ -129,10 +128,10 @@ from warranty import (
     priced_warranty, validate_original,
 )
 from payments import (
-    CardSetupError,
+    CardSetupError, PayableInvoiceError,
     charge_job as stripe_charge_job,
     create_anonymous_setup_intent, create_checkout_setup, create_customer as stripe_create_customer,
-    create_job_invoice, create_late_fee_invoice, create_setup_intent,
+    create_job_invoice, create_late_fee_invoice, create_paid_job_invoice, create_setup_intent,
     delete_customer, detach_payment_method,
     mark_invoice_paid_out_of_band, retrieve_setup_checkout, retrieve_setup_intent,
     save_payment_method, verified_card,
@@ -3470,6 +3469,176 @@ async def _notify_payment_failed(job, shop, message: str):
     }})
 
 
+UNKNOWN_CHARGE_MESSAGE = (
+    "Stripe did not confirm whether this charge went through. "
+    "It was not marked as a decline. Check the payment in Stripe before charging again."
+)
+
+
+def _stored_stripe_invoice_id(job) -> str:
+    for key in ("stripe_invoice_id", "invoice_id"):
+        value = str((job or {}).get(key) or "")
+        if value.startswith("in_"):
+            return value
+    return ""
+
+
+async def _remember_unknown_charge(job, message: str, payment_intent_id=None):
+    """An unknown Stripe result stays on the same attempt. It is not a decline."""
+    updates = {
+        "payment_status": "charge_unknown",
+        "charge_reconcile_required": True,
+        "charge_error": message,
+        "charge_error_at": iso(now_utc()),
+    }
+    if payment_intent_id:
+        updates["stripe_payment_intent_id"] = payment_intent_id
+    await db.jobs.update_one({"id": job["id"]}, {"$set": updates})
+    return await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+
+
+async def _file_job_invoice(job, shop, description: str, *, allow_stripe: bool, email_shop: bool) -> dict:
+    """Store the one invoice row for a job.
+
+    allow_stripe is false in charge mode until the card charge has succeeded or
+    declined. A charge that has not finished does not open a payable Stripe invoice.
+    """
+    job_id = job["id"]
+    client = get_stripe() if allow_stripe else None
+    shop_user = await _billing_user_for(job.get("shop_id"))
+    account = billing_view(shop, shop_user)
+    invoice = None
+    if client and account.get("stripe_customer_id"):
+        try:
+            created = await asyncio.to_thread(
+                create_job_invoice, client,
+                customer_id=account["stripe_customer_id"], job=job, description=description,
+                email_customer=shop_emails_enabled() if email_shop else False,
+            )
+            invoice = await _record_local_invoice(
+                job, shop, description, "stripe",
+                stripe_invoice_id=created["stripe_invoice_id"],
+                hosted_url=created.get("hosted_url"),
+                total=created.get("total"),
+            )
+        except Exception as exc:
+            logger.error("[BILLING] Stripe invoice failed for %s (%s)", job_id, type(exc).__name__)
+    if invoice is None:
+        invoice = await _record_local_invoice(job, shop, description, "local")
+    current = await db.jobs.find_one({"id": job_id}, {"_id": 0}) or job
+    status = invoice.get("status") or "open"
+    # The row is inserted as open. Do not copy that back over a job already paid.
+    if status != "paid" and (is_paid(current) or current.get("invoice_status") == "paid"):
+        status = "paid"
+        await _mark_job_invoice_paid(job_id, current.get("charged_at") or iso(now_utc()))
+    due = invoice.get("due_at") or invoice_due_on(current)
+    await db.jobs.update_one({"id": job_id}, {"$set": {
+        "invoice_id": invoice["invoice_id"],
+        "stripe_invoice_id": invoice.get("stripe_invoice_id"),
+        "invoice_status": status,
+        "invoice_url": invoice.get("hosted_url"),
+        "invoice_provider": invoice.get("provider"),
+        "invoice_due_at": due,
+    }})
+    fresh = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+    if email_shop:
+        await _email_proof(fresh, shop, invoice)
+    await send_email(
+        _env("ADMIN_EMAIL", "admin@thecalibrationcrew.us"),
+        f"Invoice — {shop.get('name')}",
+        f"<p>Invoice {invoice['invoice_id']} for {shop.get('name')}, ${amount_due(fresh):.2f}. "
+        f"Mode: {payment_mode(fresh).replace('_', ' ')}.</p>",
+        kind="invoice_notification",
+        meta={"job_id": job_id, "invoice_id": invoice["invoice_id"], "provider": invoice.get("provider")},
+    )
+    return fresh
+
+
+async def _attach_paid_invoice(job, shop, client, account) -> dict:
+    """After the card charge succeeds, record a paid invoice. Never leave one payable."""
+    if _stored_stripe_invoice_id(job):
+        return job
+    description = job.get("billing_description") or job.get("calibration_label") or "ADAS calibration"
+    created = None
+    left_payable = False
+    if client and account.get("stripe_customer_id"):
+        try:
+            created = await asyncio.to_thread(
+                create_paid_job_invoice, client,
+                customer_id=account["stripe_customer_id"], job=job, description=description,
+            )
+        except PayableInvoiceError as exc:
+            logger.error(
+                "[CHARGE] job %s paid invoice was not recorded (voided=%s)",
+                job["id"], exc.voided,
+            )
+            if not exc.voided:
+                left_payable = True
+                await db.jobs.update_one({"id": job["id"]}, {"$set": {
+                    "charge_reconcile_required": True,
+                    "stripe_invoice_id": exc.invoice_id,
+                    "invoice_url": None,
+                }})
+        except Exception as exc:
+            logger.error("[CHARGE] job %s paid invoice was not recorded (%s)", job["id"], type(exc).__name__)
+    if created:
+        invoice = await _record_local_invoice(
+            job, shop, description, "stripe",
+            stripe_invoice_id=created["stripe_invoice_id"],
+            hosted_url=created.get("hosted_url"),
+            total=created.get("total"),
+        )
+        paid_at = job.get("charged_at") or iso(now_utc())
+        invoices = getattr(db, "job_invoices", None)
+        if invoices is not None:
+            await invoices.update_one({"job_id": job["id"]}, {"$set": {
+                "invoice_id": created["stripe_invoice_id"],
+                "stripe_invoice_id": created["stripe_invoice_id"],
+                "provider": "stripe",
+                "hosted_url": created.get("hosted_url"),
+                "status": "paid",
+                "paid_at": paid_at,
+                "total": created.get("total") if created.get("total") is not None else amount_due(job),
+            }})
+        due = (invoice or {}).get("due_at") or invoice_due_on(job)
+        await db.jobs.update_one({"id": job["id"]}, {"$set": {
+            "invoice_id": created["stripe_invoice_id"],
+            "stripe_invoice_id": created["stripe_invoice_id"],
+            "invoice_status": "paid",
+            "invoice_url": created.get("hosted_url"),
+            "invoice_provider": "stripe",
+            "invoice_due_at": due,
+            "charge_reconcile_required": False,
+        }})
+        fresh = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+        await _email_proof(fresh, shop, {
+            "hosted_url": created.get("hosted_url"),
+            "invoice_id": created["stripe_invoice_id"],
+        })
+        await send_email(
+            _env("ADMIN_EMAIL", "admin@thecalibrationcrew.us"),
+            f"Invoice — {shop.get('name')}",
+            f"<p>Invoice {created['stripe_invoice_id']} for {shop.get('name')}, ${amount_due(fresh):.2f}. "
+            f"Paid by card.</p>",
+            kind="invoice_notification",
+            meta={"job_id": job["id"], "invoice_id": created["stripe_invoice_id"], "provider": "stripe"},
+        )
+        return fresh
+    if left_payable or getattr(db, "job_invoices", None) is None:
+        return await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+    invoice = await _record_local_invoice(job, shop, description, "local", total=amount_due(job))
+    paid_at = job.get("charged_at") or iso(now_utc())
+    await _mark_job_invoice_paid(job["id"], paid_at)
+    due = invoice.get("due_at") or invoice_due_on(job)
+    await db.jobs.update_one({"id": job["id"]}, {"$set": {
+        "invoice_id": invoice["invoice_id"],
+        "invoice_status": "paid",
+        "invoice_provider": invoice.get("provider") or "local",
+        "invoice_due_at": due,
+    }})
+    return await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+
+
 async def _charge_saved_card(job, shop) -> dict:
     """Off-session charge. Refuses when the job is already paid. One Stripe key per attempt."""
     plan = billing_plan(job)
@@ -3520,34 +3689,16 @@ async def _charge_saved_card(job, shop) -> dict:
         logger.warning("[CHARGE] job %s declined: %s", job["id"], message)
         return failed
     except stripe_sdk.error.StripeError as exc:
-        message = getattr(exc, "user_message", None) or str(exc)
-        await db.jobs.update_one({"id": job["id"]}, {"$set": {
-            "payment_status": "payment_failed",
-            "charge_error": message,
-            "charge_error_at": iso(now_utc()),
-            "charge_attempts": int(job.get("charge_attempts") or 0) + 1,
-        }})
-        failed = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
-        await _set_unresolved_charge(job.get("shop_id"), True)
-        await _notify_payment_failed(failed, shop, message)
-        logger.error("[CHARGE] job %s failed: %s", job["id"], message)
-        return failed
+        # Connection, API, rate-limit, and idempotency errors are not declines.
+        # The same attempt key is kept so a retry cannot create a second charge.
+        logger.error("[CHARGE] job %s outcome unknown (%s)", job["id"], type(exc).__name__)
+        return await _remember_unknown_charge(job, UNKNOWN_CHARGE_MESSAGE)
     if result.get("outcome") != "succeeded":
-        message = result.get("message") or "Card requires authentication."
-        declined = treat_decline_as_invoice(job)
-        await db.jobs.update_one({"id": job["id"]}, {"$set": {
-            "payment_status": "payment_failed",
-            "payment_mode": declined["payment_mode"],
-            "invoiced_after_decline": True,
-            "charge_error": message,
-            "charge_error_at": iso(now_utc()),
-            "stripe_payment_intent_id": result.get("payment_intent_id"),
-            "charge_attempts": int(job.get("charge_attempts") or 0) + 1,
-        }})
-        failed = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
-        await _set_unresolved_charge(job.get("shop_id"), True)
-        await _notify_payment_failed(failed, shop, message)
-        return failed
+        detail = result.get("message") or "Stripe returned a payment that is not paid."
+        logger.error("[CHARGE] job %s outcome unknown (%s)", job["id"], result.get("status"))
+        return await _remember_unknown_charge(
+            job, f"{UNKNOWN_CHARGE_MESSAGE} {detail}", result.get("payment_intent_id"),
+        )
     await _set_unresolved_charge(job.get("shop_id"), False)
     paid_at = iso(now_utc())
     await db.jobs.update_one({"id": job["id"]}, {"$set": {
@@ -3558,17 +3709,25 @@ async def _charge_saved_card(job, shop) -> dict:
         "stripe_payment_intent_id": result.get("payment_intent_id"),
         "charged_amount": amount_due(job),
         "charge_error": None,
+        "charge_reconcile_required": False,
         "updated_at": paid_at,
     }})
     await _mark_job_invoice_paid(job["id"], paid_at)
     paid = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
     for invoice_id in (paid.get("stripe_invoice_id"), paid.get("stripe_late_fee_invoice_id")):
-        if not invoice_id:
+        if not invoice_id or not str(invoice_id).startswith("in_"):
             continue
         try:
             await asyncio.to_thread(mark_invoice_paid_out_of_band, client, invoice_id, job["id"])
         except Exception as exc:
-            logger.warning("[CHARGE] could not mark invoice %s paid out of band: %s", invoice_id, exc)
+            logger.warning("[CHARGE] could not mark invoice %s paid out of band (%s)", invoice_id, type(exc).__name__)
+            await db.jobs.update_one({"id": job["id"]}, {"$set": {
+                "charge_reconcile_required": True,
+                "invoice_url": None,
+            }})
+    paid = await db.jobs.find_one({"id": job["id"]}, {"_id": 0})
+    if not _stored_stripe_invoice_id(paid):
+        paid = await _attach_paid_invoice(paid, shop, client, account)
     logger.info("[CHARGE] job %s charged %s", job["id"], result.get("payment_intent_id"))
     receipt_to = (shop_user or {}).get("email") or shop.get("contact_email")
     if receipt_to:
@@ -3584,9 +3743,12 @@ async def _charge_saved_card(job, shop) -> dict:
 
 
 async def _settle_completed_job(job_id: str) -> dict:
-    """Create at most one invoice, then charge only in charge-on-completion mode.
+    """Invoice a held job, or charge a charge-mode job before any payable invoice.
 
     A free warranty redo records why the card was not charged and stops there.
+    Charge mode charges first. A paid invoice is recorded only after that charge
+    succeeds. A decline is the point a payable invoice is opened. An unknown
+    Stripe result opens nothing.
     """
     job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
     if job and job.get("warranty_eligible"):
@@ -3599,53 +3761,35 @@ async def _settle_completed_job(job_id: str) -> dict:
     shop = await db.shops.find_one({"id": job["shop_id"]}) or {"name": job.get("shop_name"), "id": job.get("shop_id")}
     plan = billing_plan(job)
     description = job.get("billing_description") or job.get("calibration_label") or "ADAS calibration"
+    if payment_mode(job) == CHARGE_MODE and plan["charge"]:
+        if not billing_enabled():
+            await db.jobs.update_one({"id": job_id}, {"$set": {
+                "payment_status": "not_charged",
+                "charge_skipped": "BILLING_ENABLED is off",
+            }})
+            logger.info("[BILLING] skipped automatic charge for job %s. BILLING_ENABLED is off.", job_id)
+            job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+            if plan["create_invoice"]:
+                await _file_job_invoice(job, shop, description, allow_stripe=False, email_shop=False)
+            return await db.jobs.find_one({"id": job_id}, {"_id": 0})
+        charged = await _charge_saved_card(job, shop)
+        if charged.get("invoiced_after_decline") and not has_invoice(charged):
+            await _file_job_invoice(charged, shop, description, allow_stripe=True, email_shop=True)
+        return await db.jobs.find_one({"id": job_id}, {"_id": 0})
     if plan["create_invoice"]:
-        client = get_stripe()
-        shop_user = await _billing_user_for(job.get("shop_id"))
-        account = billing_view(shop, shop_user)
-        invoice = None
-        if client and account.get("stripe_customer_id"):
-            try:
-                created = await asyncio.to_thread(
-                    create_job_invoice, client,
-                    customer_id=account["stripe_customer_id"], job=job, description=description,
-                    email_customer=shop_emails_enabled(),
-                )
-                invoice = await _record_local_invoice(
-                    job, shop, description, "stripe",
-                    stripe_invoice_id=created["stripe_invoice_id"],
-                    hosted_url=created.get("hosted_url"),
-                    total=created.get("total"),
-                )
-            except Exception as exc:
-                logger.error("[BILLING] Stripe invoice failed for %s: %s", job_id, exc)
-        if invoice is None:
-            invoice = await _record_local_invoice(job, shop, description, "local")
-        current = await db.jobs.find_one({"id": job_id}, {"_id": 0}) or job
-        status = invoice.get("status") or "open"
-        # The row is inserted as open. Do not copy that back over a job already paid.
-        if status != "paid" and (is_paid(current) or current.get("invoice_status") == "paid"):
-            status = "paid"
-            await _mark_job_invoice_paid(job_id, current.get("charged_at") or iso(now_utc()))
-        due = invoice.get("due_at") or invoice_due_on(current)
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "invoice_id": invoice["invoice_id"],
-            "stripe_invoice_id": invoice.get("stripe_invoice_id"),
-            "invoice_status": status,
-            "invoice_url": invoice.get("hosted_url"),
-            "invoice_provider": invoice.get("provider"),
-            "invoice_due_at": due,
-        }})
+        if is_paid(job):
+            # The card already went through. Record a paid invoice, not a second bill.
+            client = get_stripe()
+            shop_user = await _billing_user_for(job.get("shop_id"))
+            account = billing_view(shop, shop_user)
+            if not _stored_stripe_invoice_id(job):
+                await _attach_paid_invoice(job, shop, client, account)
+            job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+            if not has_invoice(job):
+                await _file_job_invoice(job, shop, description, allow_stripe=False, email_shop=False)
+        else:
+            await _file_job_invoice(job, shop, description, allow_stripe=True, email_shop=True)
         job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-        await _email_proof(job, shop, invoice)
-        await send_email(
-            _env("ADMIN_EMAIL", "admin@thecalibrationcrew.us"),
-            f"Invoice — {shop.get('name')}",
-            f"<p>Invoice {invoice['invoice_id']} for {shop.get('name')}, ${amount_due(job):.2f}. "
-            f"Mode: {payment_mode(job).replace('_', ' ')}.</p>",
-            kind="invoice_notification",
-            meta={"job_id": job_id, "invoice_id": invoice["invoice_id"], "provider": invoice.get("provider")},
-        )
     else:
         due = invoice_due_on(job)
         row = await db.job_invoices.find_one({"job_id": job_id}, {"_id": 0})
@@ -3654,17 +3798,7 @@ async def _settle_completed_job(job_id: str) -> dict:
         if row is not None and due and not job.get("invoice_due_at"):
             await db.jobs.update_one({"id": job_id}, {"$set": {"invoice_due_at": due}})
             job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-    if billing_plan(job)["charge"]:
-        if not billing_enabled():
-            await db.jobs.update_one({"id": job_id}, {"$set": {
-                "payment_status": "not_charged",
-                "charge_skipped": "BILLING_ENABLED is off",
-            }})
-            logger.info("[BILLING] skipped automatic charge for job %s. BILLING_ENABLED is off.", job_id)
-            job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-        else:
-            job = await _charge_saved_card(job, shop)
-    return job
+    return await db.jobs.find_one({"id": job_id}, {"_id": 0})
 
 
 def _job_already_billed(job: dict) -> bool:
@@ -3734,9 +3868,8 @@ async def charge_trip_fee_only(job_id: str, body: TripFeeIn, tech=Depends(requir
     return {"job": fresh}
 
 
-@api.post("/jobs/{job_id}/charge-card")
-async def charge_card_now(job_id: str, tech=Depends(require_owner)):
-    """Owner charges the saved card for an invoiced job, or retries a failed charge."""
+async def _owner_charge_saved_card(job_id: str) -> dict:
+    """The one owner charge. Money → Charges and Charge card now both use it."""
     job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
     if not job:
         raise HTTPException(404, "Job not found")
@@ -3746,13 +3879,22 @@ async def charge_card_now(job_id: str, tech=Depends(require_owner)):
     if job.get("charged_at") or job.get("payment_status") in ("paid", "succeeded"):
         raise HTTPException(400, "This job is already paid.")
     shop = await db.shops.find_one({"id": job["shop_id"]}) or {"name": job.get("shop_name"), "id": job.get("shop_id")}
-    # Treat a held invoice as chargeable for this explicit button without flipping the stored mode
-    # until the charge succeeds. billing_plan only charges charge_on_completion, so force that view.
-    payable = {**job, "payment_mode": CHARGE_MODE}
-    fresh = await _charge_saved_card(payable, shop)
+    # A held invoice stays in invoice mode until this charge succeeds. billing_plan
+    # only charges charge_on_completion, so this explicit button uses that view.
+    fresh = await _charge_saved_card({**job, "payment_mode": CHARGE_MODE}, shop)
+    if fresh.get("charged_at") or fresh.get("payment_status") in ("paid", "succeeded"):
+        return fresh
+    if fresh.get("charge_reconcile_required") or fresh.get("payment_status") == "charge_unknown":
+        raise HTTPException(409, fresh.get("charge_error") or UNKNOWN_CHARGE_MESSAGE)
     if fresh.get("payment_status") == "payment_failed":
         raise HTTPException(402, fresh.get("charge_error") or "The card was not charged.")
-    return {"job": fresh}
+    raise HTTPException(402, fresh.get("charge_error") or "The card was not charged.")
+
+
+@api.post("/jobs/{job_id}/charge-card")
+async def charge_card_now(job_id: str, tech=Depends(require_owner)):
+    """Owner charges the saved card for an invoiced job, or retries a failed charge."""
+    return {"job": await _owner_charge_saved_card(job_id)}
 
 
 @api.post("/jobs/{job_id}/complete")
@@ -5948,78 +6090,12 @@ async def charge_queue(tech=Depends(require_owner)):
 
 @api.post("/charge-queue/{job_id}/charge")
 async def charge_job(job_id: str, tech=Depends(require_owner)):
-    """Charge a completed job's card on file — off-session, idempotent per job.
+    """Charge a completed job's card on file. Same path as Charge card now.
 
-    Falls back to a clear error (never a silent failure) when Stripe isn't configured, the shop
-    has no card on file, or the card is declined. Never fails a booking flow — this is an
-    owner-initiated action from the Charge Queue, not something automatic.
+    The amount includes a late fee. The idempotency key is per attempt. A decline
+    marks the invoice path; an unknown Stripe result does not.
     """
-    job = await db.jobs.find_one({"id": job_id}, {"_id": 0})
-    if not job:
-        raise HTTPException(404, "Job not found")
-    shop = await db.shops.find_one({"id": job["shop_id"]}, {"_id": 0}) or {}
-    shop_user = await _billing_user_for(job["shop_id"])
-    account = billing_view(shop, shop_user)
-    reason = chargeable_reason(job, account)
-    if reason:
-        raise HTTPException(400, reason)
-    if not stripe_configured():
-        raise HTTPException(400, "Stripe is not configured with a test key. A live key stays unused until BILLING_ENABLED is on.")
-
-    try:
-        # Confirms the saved card. Do not pass payment_method_types: the pinned
-        # Stripe API version rejects that parameter.
-        pi = await asyncio.to_thread(
-            stripe_sdk.PaymentIntent.create,
-            amount=cents(job["price"]), currency="usd",
-            customer=account["stripe_customer_id"],
-            payment_method=account["stripe_payment_method_id"],
-            off_session=True, confirm=True,
-            description=(f"CalibrationOS — {job.get('calibration_label', 'ADAS Calibration')} — "
-                         f"{job.get('vehicle_year')} {job.get('vehicle_make')} {job.get('vehicle_model')}"),
-            receipt_email=None,
-            metadata={"job_id": job_id, "shop_id": job["shop_id"]},
-            # Stable per job so a double-click or a retried request can't double-charge — Stripe
-            # serializes/dedupes concurrent requests sharing an idempotency key on its own.
-            idempotency_key=f"charge-job-{job_id}",
-        )
-    except stripe_sdk.error.CardError as e:
-        # decline_code lives on the nested error object (e.error), not on the exception itself
-        decline_code = getattr(e.error, "decline_code", None) if e.error else None
-        msg = decline_message(e.code, decline_code)
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "charge_error": msg, "charge_error_at": iso(now_utc()),
-        }})
-        logger.warning(f"[CHARGE] job {job_id} declined: {msg}")
-        raise HTTPException(402, msg)
-    except stripe_sdk.error.StripeError as e:
-        msg = f"Stripe error: {getattr(e, 'user_message', None) or str(e)}"
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "charge_error": msg, "charge_error_at": iso(now_utc()),
-        }})
-        logger.error(f"[CHARGE] job {job_id} failed: {msg}")
-        raise HTTPException(502, msg)
-
-    result = interpret_payment_intent(pi)
-    if result["outcome"] != "succeeded":
-        msg = result.get("message", "Charge did not complete.")
-        await db.jobs.update_one({"id": job_id}, {"$set": {
-            "charge_error": msg, "charge_error_at": iso(now_utc()),
-        }})
-        logger.warning(f"[CHARGE] job {job_id} not completed: {result}")
-        raise HTTPException(402, msg)
-
-    await db.jobs.update_one({"id": job_id}, {
-        "$set": {
-            "charged_at": iso(now_utc()),
-            "charge_method": "stripe",
-            "stripe_payment_intent_id": result["payment_intent_id"],
-            "charged_amount": job["price"],
-        },
-        "$unset": {"charge_error": "", "charge_error_at": ""},
-    })
-    logger.info(f"[CHARGE] job {job_id} charged {result['payment_intent_id']} for ${job['price']}")
-    fresh = await db.jobs.find_one({"id": job_id}, {"_id": 0})
+    fresh = await _owner_charge_saved_card(job_id)
     return {"status": "charged", "job": fresh}
 
 @api.post("/charge-queue/{job_id}/skip")

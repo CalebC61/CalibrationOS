@@ -685,12 +685,23 @@ def test_a_charge_uses_the_shop_card_not_another_users_card(monkeypatch):
     })
     seen = {}
 
-    def create(**kwargs):
-        seen.update(kwargs)
-        return {"id": "pi_1", "status": "succeeded"}
+    def legacy(**kwargs):
+        seen["legacy"] = kwargs
+        return {"id": "pi_legacy", "status": "succeeded"}
 
-    monkeypatch.setattr(server, "stripe_configured", lambda: True)
-    monkeypatch.setattr(server.stripe_sdk.PaymentIntent, "create", create)
+    def charge(client, **kwargs):
+        seen["customer"] = kwargs["customer_id"]
+        seen["payment_method"] = kwargs["payment_method_id"]
+        return {"outcome": "succeeded", "payment_intent_id": "pi_1"}
+
+    async def quiet(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(server.stripe_sdk.PaymentIntent, "create", legacy)
+    monkeypatch.setattr(server, "get_stripe", lambda: object())
+    monkeypatch.setattr(server, "stripe_charge_job", charge)
+    monkeypatch.setattr(server, "send_email", quiet)
+    monkeypatch.setattr(server, "_send_booking_message", quiet)
     token = server.make_token("owner-1", "owner")
 
     async def run():
@@ -699,6 +710,7 @@ def test_a_charge_uses_the_shop_card_not_another_users_card(monkeypatch):
 
     response = asyncio.run(run())
     assert response.status_code == 200, response.text
+    assert "legacy" not in seen
     assert seen["customer"] == "cus_shop"
     assert seen["payment_method"] == "pm_shop"
 
