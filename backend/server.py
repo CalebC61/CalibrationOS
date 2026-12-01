@@ -106,8 +106,10 @@ from onboarding import (
     CHARGE_ACCEPTANCE_TEXT, CONTACT_ATTEMPT_LIMIT, CONTACT_LIMIT_MESSAGE, CONTACT_WINDOW_SECONDS,
     FORGOT_ATTEMPT_LIMIT, FORGOT_LIMIT_MESSAGE, FORGOT_WINDOW_SECONDS,
     GEOCODE_ATTEMPT_LIMIT, GEOCODE_LIMIT_MESSAGE, GEOCODE_WINDOW_SECONDS,
+    INVITE_REQUEST_ATTEMPT_LIMIT, INVITE_REQUEST_LIMIT_MESSAGE, INVITE_REQUEST_WINDOW_SECONDS,
     LOGIN_ATTEMPT_LIMIT, LOGIN_LIMIT_MESSAGE, LOGIN_WINDOW_SECONDS,
-    PASSWORD_MIN_LENGTH, PASSWORD_RULE, SIGNUP_ATTEMPT_LIMIT,
+    PASSWORD_MIN_LENGTH, PASSWORD_RULE, SHOP_REQUEST_ATTEMPT_LIMIT,
+    SHOP_REQUEST_LIMIT_MESSAGE, SHOP_REQUEST_WINDOW_SECONDS, SIGNUP_ATTEMPT_LIMIT,
     SIGNUP_WINDOW_SECONDS, agreement_text,
     address_needs_confirmation, addresses_match, address_problem, app_link, billing_view,
     booking_gate, canonical_email, card_on_file_facts, duplicate_fields, invite_email_html, invite_register_url,
@@ -1552,12 +1554,10 @@ class AcceptChargeIn(BaseModel):
 # ---------- Auth routes ----------
 @api.post("/auth/login", response_model=TokenOut)
 async def login(data: LoginIn, request: Request):
-    _attempt_limited(
-        request, "staff-login", LOGIN_ATTEMPT_LIMIT, LOGIN_WINDOW_SECONDS,
-        LOGIN_LIMIT_MESSAGE, identity=data.email,
-    )
+    _login_blocked(request, "staff-login", data.email)
     tech = await db.technicians.find_one({"email": data.email.lower()})
     if not tech or not verify_password(data.password, tech.get("password_hash", "")):
+        _note_login_failure(request, "staff-login", data.email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not tech.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is disabled")
@@ -4762,7 +4762,11 @@ async def public_invite_lookup(token: str):
 
 
 @api.post("/public/invites/{token}/request-new")
-async def request_new_invite(token: str):
+async def request_new_invite(token: str, request: Request):
+    _attempt_limited(
+        request, "invite-request", INVITE_REQUEST_ATTEMPT_LIMIT, INVITE_REQUEST_WINDOW_SECONDS,
+        INVITE_REQUEST_LIMIT_MESSAGE,
+    )
     inv = await db.invites.find_one({"token": token})
     if not inv:
         raise HTTPException(404, "Invitation not found")
@@ -5154,12 +5158,10 @@ async def portal_stripe_setup_status(session_id: str, su=Depends(get_current_sho
 
 @api.post("/portal/auth/login")
 async def portal_login(body: ShopUserLoginIn, request: Request):
-    _attempt_limited(
-        request, "portal-login", LOGIN_ATTEMPT_LIMIT, LOGIN_WINDOW_SECONDS,
-        LOGIN_LIMIT_MESSAGE, identity=body.email,
-    )
+    _login_blocked(request, "portal-login", body.email)
     su = await db.shop_users.find_one({"email": body.email.lower()})
     if not su or not verify_password(body.password, su.get("password_hash", "")):
+        _note_login_failure(request, "portal-login", body.email)
         raise HTTPException(401, "Invalid email or password")
     if not su.get("is_active", True):
         raise HTTPException(403, "Account disabled")
@@ -5256,13 +5258,39 @@ def _attempt_limited(
     request: Request, kind: str, limit: int, window_seconds: int, message: str,
     identity: Optional[str] = None,
 ) -> None:
-    """The signup limiter, counted per network and, when it matters, per email."""
+    """Counted per network and, when it matters, per email. Every call counts."""
     ip = _client_ip(request) or "unknown"
     if rate_limit_exceeded(f"{kind}:ip:{ip}", limit=limit, window_seconds=window_seconds):
         raise HTTPException(status_code=429, detail=message)
     ident = (identity or "").strip().lower()
     if ident and rate_limit_exceeded(f"{kind}:id:{ident}", limit=limit, window_seconds=window_seconds):
         raise HTTPException(status_code=429, detail=message)
+
+
+def _login_bucket(request: Request, kind: str, email: str) -> str:
+    """Wrong passwords for this email from this network. Not the email alone."""
+    ip = _client_ip(request) or "unknown"
+    ident = (email or "").strip().lower()
+    return f"{kind}:{ip}:{ident}"
+
+
+def _login_blocked(request: Request, kind: str, email: str) -> None:
+    """Stop a network that already failed too often. Does not count this call."""
+    if rate_limit_exceeded(
+        _login_bucket(request, kind, email),
+        limit=LOGIN_ATTEMPT_LIMIT,
+        window_seconds=LOGIN_WINDOW_SECONDS,
+        record=False,
+    ):
+        raise HTTPException(status_code=429, detail=LOGIN_LIMIT_MESSAGE)
+
+
+def _note_login_failure(request: Request, kind: str, email: str) -> None:
+    rate_limit_exceeded(
+        _login_bucket(request, kind, email),
+        limit=LOGIN_ATTEMPT_LIMIT,
+        window_seconds=LOGIN_WINDOW_SECONDS,
+    )
 
 
 def _signup_limited(request: Request, kind: str, limit: int) -> None:
@@ -5565,7 +5593,11 @@ async def public_contact(body: ContactIn, request: Request):
 
 
 @api.post("/public/shop-requests")
-async def create_shop_request(body: ShopRequestIn):
+async def create_shop_request(body: ShopRequestIn, request: Request):
+    _attempt_limited(
+        request, "shop-request", SHOP_REQUEST_ATTEMPT_LIMIT, SHOP_REQUEST_WINDOW_SECONDS,
+        SHOP_REQUEST_LIMIT_MESSAGE,
+    )
     if not (body.contact_name or "").strip():
         raise HTTPException(400, {"contact_name": "Contact name is required."})
     errors = shop_contact_errors(

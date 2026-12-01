@@ -4,6 +4,7 @@ No live Mongo. The routes run against an in-memory store:
     cd backend && pytest tests/test_portal_only_booking.py -v
 """
 import asyncio
+import html
 import os
 import sys
 from datetime import timedelta
@@ -326,6 +327,25 @@ def test_owner_can_book_for_a_shop_and_staff_cannot_use_that_route(monkeypatch):
     assert staff.status_code == 403
     assert stranger.status_code == 401
     assert len(db.jobs.docs) == 2
+
+
+def test_invite_and_welcome_escape_a_script_shop_name():
+    name = '<script>alert("owned")</script>'
+    invite_url = "https://www.thecalibrationcrew.us/portal/invite/setup-token"
+    login_url = "https://www.thecalibrationcrew.us/portal/login"
+    invite = invite_email_html(name, invite_url)
+    welcome = welcome_email_html(name, login_url)
+    for document in (invite, welcome):
+        assert "<script>" not in document.lower()
+        assert "&lt;script&gt;" in document
+        assert "&quot;owned&quot;" in document
+    assert f'href="{invite_url}"' in invite
+    assert f'href="{login_url}"' in welcome
+    nasty = 'https://example.com/portal/invite/tok"onmouseover="alert(1)'
+    quoted = invite_email_html("A & B Glass", nasty)
+    assert "<script>" not in quoted.lower()
+    assert "A &amp; B Glass" in quoted
+    assert f'href="{html.escape(nasty, quote=True)}"' in quoted
 
 
 def test_welcome_and_invite_mail_do_not_include_a_booking_token(monkeypatch):

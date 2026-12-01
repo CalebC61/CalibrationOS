@@ -36,6 +36,21 @@ field. If a unique index cannot be built because duplicate rows are already
 stored, that failure is logged without the row contents and the server still
 starts. Calling it again is safe when the index is already there.
 
+### Fixed — held email, sign-in limits, and public request limits (2026-12-01)
+Shop names and links in the invite and welcome emails are HTML-escaped.
+Settings → Held email shows each message in a sandboxed frame (`sandbox`
+with no tokens, `srcDoc`) instead of injecting the HTML into the page.
+
+Staff and shop sign-in count wrong passwords only, and only for that email
+from that network. A correct sign-in from another network is not blocked by
+guesses made elsewhere. Successful sign-ins do not count toward the limit.
+
+`POST /api/public/shop-requests` is limited to 8 per network per hour.
+`POST /api/public/invites/{token}/request-new` is limited to 5 per network
+per hour. A request over the limit does not geocode, send mail, or issue
+another invite. Signup, contact, and geocode limits are unchanged.
+`SHOP_EMAILS_ENABLED` and `BILLING_ENABLED` are unchanged.
+
 ### Fixed — date-bound job edit tests (2026-12-01)
 Eight tests in `backend/tests/test_job_edits.py` book days in Thanksgiving week
 2026. Once those days passed, four failed with "That date is in the past." on

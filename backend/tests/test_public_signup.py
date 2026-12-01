@@ -15,6 +15,8 @@ os.environ.setdefault("DB_NAME", "ci")
 import server  # noqa: E402
 from onboarding import (  # noqa: E402
     AGREEMENT_VERSION,
+    INVITE_REQUEST_ATTEMPT_LIMIT,
+    INVITE_REQUEST_LIMIT_MESSAGE,
     SIGNUP_ATTEMPT_LIMIT,
     reset_rate_limits,
     resolve_frontend_url,
@@ -362,6 +364,50 @@ def test_request_new_does_not_claim_mail_is_on_the_way_when_held(monkeypatch):
     assert created[-1]["register_url"].startswith("https://")
     assert "/portal/invite/" in created[-1]["register_url"]
     assert created[-1]["email_status"] == "held"
+
+
+def test_request_new_is_limited_per_network(monkeypatch):
+    db, _emails = _install(monkeypatch)
+    monkeypatch.setenv("SHOP_EMAILS_ENABLED", "false")
+    monkeypatch.delenv("TEST_EMAIL_ALLOWLIST", raising=False)
+    monkeypatch.setattr(server, "FRONTEND_URL", "")
+    db.shops.docs.append({"id": "shop-1", "name": "Jarvis Glass"})
+    db.invites.docs.append({
+        "id": "inv-1",
+        "token": "expired-token",
+        "shop_id": "shop-1",
+        "shop_name": "Jarvis Glass",
+        "recipient_email": "ada@jarvis.example",
+        "status": "pending",
+        "expires_at": "2000-01-01T00:00:00+00:00",
+    })
+
+    async def run():
+        async with _client() as client:
+            first = {"X-Forwarded-For": "203.0.113.70"}
+            codes = []
+            for _ in range(INVITE_REQUEST_ATTEMPT_LIMIT):
+                response = await client.post(
+                    "/api/public/invites/expired-token/request-new", headers=first,
+                )
+                codes.append(response.status_code)
+            locked = await client.post(
+                "/api/public/invites/expired-token/request-new", headers=first,
+            )
+            before_other = len(db.invites.docs)
+            other = await client.post(
+                "/api/public/invites/expired-token/request-new",
+                headers={"X-Forwarded-For": "203.0.113.71"},
+            )
+            return codes, locked, before_other, other
+
+    codes, locked, before_other, other = asyncio.run(run())
+    assert codes == [200] * INVITE_REQUEST_ATTEMPT_LIMIT
+    assert locked.status_code == 429
+    assert locked.json()["detail"] == INVITE_REQUEST_LIMIT_MESSAGE
+    assert before_other == 1 + INVITE_REQUEST_ATTEMPT_LIMIT
+    assert other.status_code == 200, other.text
+    assert len(db.invites.docs) == before_other + 1
 
 
 def test_shop_check_ok_does_not_create_a_shop(monkeypatch):
