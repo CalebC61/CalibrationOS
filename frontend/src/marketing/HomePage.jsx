@@ -81,9 +81,9 @@ export default function HomePage() {
             <p className="hero-note">Already have an account? <Link to="/portal/login">Log in to CalibrationOS</Link></p>
           </div>
           <Reveal className="job-sheet-wrap" y={16} blur>
-            <Card className="job-sheet" aria-hidden="true">
+            <Card className="job-sheet shadow-none rounded-[2px]" aria-hidden="true">
               <div className="job-sheet-bar">
-                <Brand size={15} />
+                <Brand size={18} />
               </div>
               <div className="job-rows">
                 <article>
@@ -95,13 +95,13 @@ export default function HomePage() {
                   <h3>Today's job</h3>
                   <strong>Static camera calibration</strong>
                   <p>On site at your shop · report in your account</p>
-                  <p className="status">Scheduled</p>
+                  <p className="status status-wait">Scheduled</p>
                 </article>
                 <article>
                   <h3>Report</h3>
                   <strong>OEM-procedure calibration report</strong>
                   <p>Same-day reports and invoices</p>
-                  <p className="status">Ready</p>
+                  <p className="status status-ready">Ready</p>
                 </article>
               </div>
             </Card>
@@ -164,22 +164,19 @@ export default function HomePage() {
         <div className="container">
           <p className="section-kicker">First job offer</p>
           <h2 className="display">Try us for $50</h2>
-          <Card className="offer-panel">
-            <div className="offer-grid">
-              <div className="offer-copy">
-                <p className="section-kicker">Introductory rate</p>
-                <div className="offer-amount">$50 <span>first calibration</span></div>
-                <p>Your first job with us is $50, so you can see how the process feels in your shop before you commit to regular work.</p>
-              </div>
-              <Separator orientation="vertical" className="offer-rule bg-white/10" decorative />
-              <Separator className="offer-rule-h bg-white/10" decorative />
-              <div className="offer-copy">
-                <p className="section-kicker">The 5-Star Guarantee</p>
-                <h3>You only pay that $50 if the first job earns your shop a 5-star review.</h3>
-                <p>If your customer does not leave your shop a 5-star review after we handle their calibration, you do not pay a dime for that first job.</p>
-              </div>
+          <div className="offer-rows">
+            <div className="offer-copy">
+              <p className="section-kicker">Introductory rate</p>
+              <div className="offer-amount">$50 <span>first calibration</span></div>
+              <p>Your first job with us is $50, so you can see how the process feels in your shop before you commit to regular work.</p>
             </div>
-          </Card>
+            <Separator className="offer-rule" decorative />
+            <div className="offer-copy">
+              <p className="section-kicker">The 5-Star Guarantee</p>
+              <h3>You only pay that $50 if the first job earns your shop a 5-star review.</h3>
+              <p>If your customer does not leave your shop a 5-star review after we handle their calibration, you do not pay a dime for that first job.</p>
+            </div>
+          </div>
         </div>
       </section>
 
