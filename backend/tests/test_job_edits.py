@@ -209,6 +209,13 @@ def world(monkeypatch):
     monkeypatch.setattr(server, "db", original)
 
 
+# Tests that name a day in Thanksgiving week 2026 pin "now" to the Tuesday before,
+# so they keep testing their rule instead of hitting "That date is in the past."
+@pytest.fixture
+def week_before_thanksgiving(monkeypatch):
+    monkeypatch.setattr(server, "now_utc", lambda: datetime(2026, 11, 17, 19, 0, tzinfo=timezone.utc))
+
+
 def _client():
     transport = httpx.ASGITransport(app=server.app)
     return httpx.AsyncClient(transport=transport, base_url="http://test")
@@ -538,7 +545,7 @@ def _sent_subjects(world):
     return subjects
 
 
-def test_shop_detail_edit_keeps_an_approved_early_job_booked(world):
+def test_shop_detail_edit_keeps_an_approved_early_job_booked(world, week_before_thanksgiving):
     """Names, vehicle, VIN, and notes do not send the job back for approval."""
     early = _phoenix(date(2026, 11, 25), 7)
     _park_tech(world)
@@ -631,7 +638,7 @@ def test_shop_service_change_uses_the_shop_rate_and_confirms_a_normal_time(world
     asyncio.run(run())
 
 
-def test_shop_move_before_8_needs_approval_and_emails_both_sides(world):
+def test_shop_move_before_8_needs_approval_and_emails_both_sides(world, week_before_thanksgiving):
     _park_tech(world)
     early = _phoenix(date(2026, 11, 25), 7, 15)
 
@@ -660,7 +667,7 @@ def test_shop_move_before_8_needs_approval_and_emails_both_sides(world):
     asyncio.run(run())
 
 
-def test_shop_six_am_is_offered_pending_and_eight_am_confirms(world):
+def test_shop_six_am_is_offered_pending_and_eight_am_confirms(world, week_before_thanksgiving):
     _park_tech(world)
     day = date(2026, 11, 25)
 
@@ -704,7 +711,7 @@ def test_shop_six_am_is_offered_pending_and_eight_am_confirms(world):
     asyncio.run(run())
 
 
-def test_shop_cannot_move_onto_a_closed_day_or_outside_the_valley(world, monkeypatch):
+def test_shop_cannot_move_onto_a_closed_day_or_outside_the_valley(world, monkeypatch, week_before_thanksgiving):
     async def outside(address):
         return {"lat": 40.0, "lng": -105.0, "formatted_address": address, "in_metro": False}
 
@@ -743,7 +750,7 @@ def test_shop_cannot_move_onto_a_closed_day_or_outside_the_valley(world, monkeyp
     asyncio.run(run())
 
 
-def test_service_change_on_thanksgiving_is_rejected(world):
+def test_service_change_on_thanksgiving_is_rejected(world, week_before_thanksgiving):
     day = date(2026, 11, 26)
     start = _phoenix(day, 10)
     job = world["db"].jobs.docs[0]
@@ -767,7 +774,7 @@ def test_service_change_on_thanksgiving_is_rejected(world):
     asyncio.run(run())
 
 
-def test_shop_cannot_double_book_a_time(world):
+def test_shop_cannot_double_book_a_time(world, week_before_thanksgiving):
     _park_tech(world)
     start = _phoenix(date(2026, 11, 25), 10)
     world["db"].jobs.docs.append(_job(
@@ -879,7 +886,7 @@ def test_same_day_addon_is_held_and_an_empty_today_confirms(world, monkeypatch):
     asyncio.run(run())
 
 
-def test_owner_edit_does_not_email_the_shop(world):
+def test_owner_edit_does_not_email_the_shop(world, week_before_thanksgiving):
     _park_tech(world)
     early = _phoenix(date(2026, 11, 25), 7)
 
@@ -910,7 +917,7 @@ def test_owner_edit_does_not_email_the_shop(world):
     asyncio.run(run())
 
 
-def test_early_service_change_goes_back_to_requested(world):
+def test_early_service_change_goes_back_to_requested(world, week_before_thanksgiving):
     _park_tech(world)
     early = _phoenix(date(2026, 11, 25), 7)
     job = world["db"].jobs.docs[0]
