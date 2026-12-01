@@ -15,6 +15,31 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Added — public pages ship as static HTML (2026-12-01)
+The seven public pages (`/`, `/services`, `/pricing`, `/service-area`, `/about`,
+`/faq`, `/contact`) were an empty `<div id="root">` until JavaScript ran, so
+search engines, link previews, and AI tools saw only "You need to enable
+JavaScript to run this app." `yarn build` now runs `craco build`, then
+`frontend/scripts/prerender.mjs`, which bundles the marketing pages with
+esbuild (new dev dependency) and writes each one's HTML with its own title,
+description, canonical link, and Open Graph tags. Titles and descriptions live
+in `src/marketing/pageMeta.js`; `SiteChrome` sets `document.title` from the
+same map on navigation.
+
+Build output: `build/index.html` is the pre-rendered home page,
+`build/<route>/index.html` the others, and `build/app.html` the empty app
+shell. `vercel.json` routes the six pages to their files and every other path
+to `/app.html` (was `/index.html`). The script also writes `sitemap.xml` and
+`robots.txt` (token links under `/book/`, `/scorecard/`, `/owner-action/`, and
+`/portal/` are disallowed). `PUBLIC_SITE_URL` at build time sets the host in
+canonical links and the sitemap; blank is `https://www.thecalibrationcrew.us`.
+
+The browser still mounts with `createRoot`, which replaces the static markup
+with the same page, so no client behavior changes. Adds a favicon and
+apple-touch icon cut from the logo's CREW block, and sets `theme-color` to
+`#2A2E37`. No visible copy, API, billing, or backend env change. `/signup` is
+not pre-rendered.
+
 ### Changed — public header (2026-11-19)
 The public header is Home, Pricing, Service area, Contact, Shop login, and
 Create account. Services, About, and FAQ stay at `/services`, `/about`, and

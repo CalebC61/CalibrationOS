@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import "./marketing.css";
+import { DEFAULT_TITLE, PAGE_META } from "./pageMeta";
 
 const LOGO = "/marketing/logo-crew-transparent.png";
 
@@ -15,6 +16,7 @@ export function SiteChrome({ children }) {
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   useEffect(() => { setOpen(false); }, [pathname]);
+  useEffect(() => { document.title = PAGE_META[pathname]?.title || DEFAULT_TITLE; }, [pathname]);
   function close() { setOpen(false); }
   return (
     <div className="marketing">
