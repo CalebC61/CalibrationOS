@@ -1,7 +1,7 @@
 jest.mock("axios", () => ({
   __esModule: true,
   default: {
-    create: () => ({ interceptors: { request: { use: () => {} } } }),
+    create: () => ({ interceptors: { request: { use: () => {} }, response: { use: () => {} } } }),
   },
 }));
 

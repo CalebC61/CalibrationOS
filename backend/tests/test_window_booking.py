@@ -267,7 +267,7 @@ def test_booking_a_window_stores_it_and_keeps_the_eta_inside(monkeypatch):
             others = stranger.json()["others"]
             assert len(others) == 1
             stop = others[0]
-            assert set(stop) == {"route_order", "arrival_start", "arrival_end", "job_lat", "job_lng"}
+            assert set(stop) == {"route_order", "arrival_start", "arrival_end"}
             assert stop["arrival_start"] == stored["arrival_window_start"]
             assert stop["arrival_end"] == stored["arrival_window_end"]
             assert "estimated_arrival" not in stop

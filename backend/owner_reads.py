@@ -20,18 +20,52 @@ def public_invite(invite: dict) -> dict:
     return {key: value for key, value in invite.items() if key not in _INVITE_OMIT}
 
 
+# One page of an owner list. Callers that used to stop at 100 or 200 rows
+# ask for a page instead, after the full set is ordered in process.
+OWNER_PAGE_SIZE = 50
+
+
+def clamp_page(page, page_size, *, default_size=OWNER_PAGE_SIZE, max_size=100):
+    """Page numbers start at 1. A bad or huge page size falls back to the default."""
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(page_size)
+    except (TypeError, ValueError):
+        page_size = default_size
+    if page < 1:
+        page = 1
+    if page_size < 1 or page_size > max_size:
+        page_size = default_size
+    return page, page_size
+
+
+def slice_page(docs, page, page_size):
+    """Return one page, the full count, and the page that was applied."""
+    page, page_size = clamp_page(page, page_size)
+    rows = list(docs or [])
+    start = (page - 1) * page_size
+    return rows[start:start + page_size], len(rows), page, page_size
+
+
 async def owner_documents(collection, query=None, limit=200, sort_key=None, reverse=False):
     """Load owner-facing documents with no server-side sort.
 
     `sort()` is intentionally not called on the cursor. A sorted find is what
-    emptied the shop-request list.
+    emptied the shop-request list. `limit=None` reads the whole match, then
+    orders it here, so a later page still contains the newest rows.
     """
     target = collection
     with_options = getattr(collection, "with_options", None)
     if callable(with_options):
         target = with_options(read_preference=ReadPreference.PRIMARY)
     cursor = target.find({} if query is None else query, {"_id": 0})
-    docs = await cursor.to_list(int(limit))
+    if limit is None:
+        docs = await cursor.to_list(None)
+    else:
+        docs = await cursor.to_list(int(limit))
     if docs is None:
         docs = []
     if sort_key:

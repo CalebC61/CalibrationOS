@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { resetConnectivity } from "../lib/connectivity";
 
 jest.mock("react-router-dom", () => ({
   useNavigate: () => jest.fn(),
@@ -221,4 +222,86 @@ test("a desk link opens that job on the phone even when it is not on today's lis
   render(<Field />);
   expect(await screen.findByTestId("job-detail")).toHaveTextContent("Preferred Auto Glass");
   window.history.pushState({}, "", "/");
+});
+
+afterEach(() => {
+  resetConnectivity();
+});
+
+function onSite(id, shop) {
+  return {
+    ...attentionJob,
+    id,
+    status: "on_site",
+    shop_name: shop,
+    xero_draft_status: null,
+    xero_attention_reason: null,
+  };
+}
+
+test("notes and PASS or FAIL reset when the tech opens another job", async () => {
+  api.get.mockImplementation((url) => {
+    const path = String(url);
+    if (path.startsWith("/jobs?")) {
+      return Promise.resolve({ data: [onSite("job-a", "Alpha Glass"), onSite("job-b", "Beta Glass")] });
+    }
+    return Promise.resolve({ data: [] });
+  });
+  render(<Field />);
+  fireEvent.click(await screen.findByTestId("field-job-job-a"));
+  fireEvent.click(screen.getByTestId("result-fail"));
+  fireEvent.change(screen.getByTestId("field-notes"), { target: { value: "windshield was wet" } });
+  fireEvent.click(screen.getByTestId("field-back"));
+  fireEvent.click(await screen.findByTestId("field-job-job-b"));
+  expect(screen.getByTestId("field-notes")).toHaveValue("");
+  expect(screen.getByTestId("result-pass").className).toContain("btn-primary");
+  expect(screen.getByTestId("result-fail").className).not.toContain("btn-primary");
+});
+
+test("the $30 trip fee asks before it completes the job", async () => {
+  mockList(onSite("job-1", "Star Windshield"));
+  api.post.mockResolvedValue({ data: {} });
+  render(<Field />);
+  fireEvent.click(await screen.findByTestId("field-job-job-1"));
+  fireEvent.click(screen.getByTestId("field-trip-fee"));
+  expect(screen.getByTestId("field-trip-confirm")).toHaveTextContent("bills the shop $30");
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("field-trip-cancel"));
+  expect(screen.queryByTestId("field-trip-confirm")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("field-trip-fee"));
+  fireEvent.click(screen.getByTestId("field-trip-confirm-yes"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/jobs/job-1/trip-fee", { reason: "bad_install" }));
+});
+
+test("a failed refresh keeps the jobs on screen and says it is retrying", async () => {
+  mockList(attentionJob);
+  render(<Field />);
+  expect(await screen.findByTestId("field-job-job-1")).toBeInTheDocument();
+  api.get.mockRejectedValue(Object.assign(new Error("Network Error"), { isAxiosError: true }));
+  fireEvent(window, new Event("focus"));
+  expect(await screen.findByTestId("offline-banner")).toHaveTextContent("Offline, retrying");
+  expect(screen.getByTestId("field-job-job-1")).toBeInTheDocument();
+  expect(screen.queryByText("No jobs today.")).not.toBeInTheDocument();
+});
+
+test("an expired session does not pretend the day is empty", async () => {
+  api.get.mockRejectedValue({
+    isAxiosError: true,
+    message: "Request failed with status code 401",
+    response: { status: 401 },
+  });
+  render(<Field />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(screen.getByText("Loading…")).toBeInTheDocument();
+  expect(screen.queryByText("No jobs today.")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("offline-banner")).not.toBeInTheDocument();
+});
+
+test("the field list does not poll every five seconds", async () => {
+  const spy = jest.spyOn(window, "setInterval");
+  mockList(attentionJob);
+  render(<Field />);
+  expect(await screen.findByTestId("field-job-job-1")).toBeInTheDocument();
+  expect(spy.mock.calls.map((call) => call[1])).not.toContain(5000);
+  spy.mockRestore();
 });

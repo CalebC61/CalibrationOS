@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { getPortalAuth, setPortalAuth } from "../lib/portalApi";
 import Brand from "./Brand";
+import OfflineBanner from "./OfflineBanner";
 
 const LINKS = [
   { to: "/portal", label: "Today", end: true },
@@ -54,6 +55,7 @@ export default function PortalShell({ children }) {
             <Link to="/portal/login" className="btn btn-primary portal-account">Sign In</Link>
           )}
         </div>
+        <OfflineBanner />
       </header>
       <main className="container-app page-fade">{children}</main>
     </div>

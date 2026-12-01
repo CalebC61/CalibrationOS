@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import "@/App.css";
+import UpdatePrompt from "@/components/UpdatePrompt";
 import { getStoredAuth } from "@/lib/api";
 import { getPortalAuth } from "@/lib/portalApi";
 import HomePage from "@/marketing/HomePage";
@@ -58,6 +59,7 @@ function OldShopLink({ notice, next }) {
 function App() {
   return (
     <div className="App">
+      <UpdatePrompt />
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<HomePage />} />

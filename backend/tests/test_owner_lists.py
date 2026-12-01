@@ -152,7 +152,7 @@ def test_sorted_find_would_hide_shops_and_invites_but_the_owner_lists_do_not(mon
         )
         shops = await server.list_shops(tech={"id": "owner", "role": "owner"})
         invites = await server.list_invites(tech={"id": "owner", "role": "owner"})
-        return approved, shops, invites
+        return approved, shops, invites["invites"]
 
     approved, shops, invites = asyncio.run(run())
 
@@ -220,8 +220,73 @@ def test_job_and_email_lists_keep_rows_a_sorted_find_would_drop(monkeypatch):
     assert [job["id"] for job in jobs] == ["job-1"]
     assert db.jobs.read_preference == ReadPreference.PRIMARY
     assert [row["id"] for row in mail["sent"]] == ["new-mail", "old-mail"]
+    assert mail["sent_total"] == 2
     assert [row["id"] for row in mail["pending_manual"]] == ["manual-1"]
+    assert mail["pending_total"] == 1
     assert db.email_log.read_preference == ReadPreference.PRIMARY
+
+
+def test_owner_lists_page_past_the_old_caps(monkeypatch):
+    """Newest rows stay on page 1 after the old 100/200 caps."""
+    db = _db(monkeypatch)
+    for index in range(250):
+        stamp = f"2026-06-01T00:00:{index:04d}"
+        db.invites.docs.append({
+            "id": f"inv-{index:04d}",
+            "shop_name": "Shop",
+            "recipient_email": "shop@example.com",
+            "status": "pending",
+            "email_status": "held",
+            "created_at": stamp,
+            "expires_at": "2026-06-15T00:00:00+00:00",
+            "token": f"secret-{index}",
+        })
+        db.shop_requests.docs.append({
+            "id": f"req-{index:04d}",
+            "shop_name": f"Shop {index:04d}",
+            "status": "pending",
+            "created_at": stamp,
+        })
+        db.email_log.docs.append({
+            "id": f"mail-{index:04d}",
+            "to": "shop@example.com",
+            "subject": "Note",
+            "sent_at": stamp,
+        })
+        db.email_outbox.docs.append({
+            "id": f"held-{index:04d}",
+            "to": "shop@example.com",
+            "subject": "Held",
+            "body": "<p>Held</p>",
+            "created_at": stamp,
+            "audience": "shop",
+            "kind": "growth_touch",
+        })
+
+    async def run():
+        invites = await server.list_invites(page=1, page_size=50, tech={"id": "owner", "role": "owner"})
+        last_invites = await server.list_invites(page=5, page_size=50, tech={"id": "owner", "role": "owner"})
+        requests = await server.list_shop_requests(page=1, page_size=50, tech={"id": "owner", "role": "owner"})
+        mail = await server.email_log(page=1, page_size=50, tech={"id": "owner", "role": "owner"})
+        older_mail = await server.email_log(page=3, page_size=50, tech={"id": "owner", "role": "owner"})
+        held = await server.list_email_outbox(page=1, page_size=50, tech={"id": "owner", "role": "owner"})
+        return invites, last_invites, requests, mail, older_mail, held
+
+    invites, last_invites, requests, mail, older_mail, held = asyncio.run(run())
+    assert invites["total"] == 250
+    assert [row["id"] for row in invites["invites"][:1]] == ["inv-0249"]
+    assert "inv-0000" not in [row["id"] for row in invites["invites"]]
+    assert all("token" not in row for row in invites["invites"])
+    assert [row["id"] for row in last_invites["invites"][-1:]] == ["inv-0000"]
+    assert requests["total"] == 250
+    assert requests["requests"][0]["shop_name"] == "Shop 0249"
+    assert mail["sent_total"] == 250
+    assert mail["sent"][0]["id"] == "mail-0249"
+    assert older_mail["sent"][0]["id"] == "mail-0149"
+    assert older_mail["sent"][-1]["id"] == "mail-0100"
+    assert "mail-0249" not in [row["id"] for row in older_mail["sent"]]
+    assert held["total"] == 250
+    assert held["emails"][0]["id"] == "held-0249"
 
 
 def test_approving_a_known_shop_name_does_not_copy_its_card_or_contact(monkeypatch):

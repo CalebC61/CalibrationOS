@@ -15,6 +15,61 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Fixed — field app stays up when the signal drops (2026-12-01)
+A failed fetch used to hit the global error boundary and replace the screen
+with "Something went wrong." Polls and page loads now catch that, keep the
+last data, and show "Offline, retrying." An expired sign-in (401 with a
+bearer token) goes to the sign-in page instead of hanging on Loading or
+showing an empty day. The field screen resets notes and PASS/FAIL when the
+next job opens, asks before the $30 couldn't-calibrate charge, and polls
+every 30 seconds while the tab is visible (two minutes when it is hidden,
+backing off from 5 seconds after a failure).
+
+### Added — field jobs open offline, and the app can be installed (2026-12-01)
+`yarn build` still prerenders the public pages, then bundles `frontend/sw/sw.js`
+with the esbuild already used by prerender and runs `@serwist/build`
+`injectManifest` (`frontend/scripts/inject-sw.mjs`). Two pinned dev
+dependencies: `serwist@9.6.0` and `@serwist/build@9.6.0`. The worker
+precaches the app shell and uses NetworkFirst (3 second timeout) for
+`GET /api/jobs` and `GET /api/jobs/:id` only. The `_` cache-buster is stripped
+from the cache key. Writes, sign-in, Stripe, and other shops' data are not
+cached. Logout clears the saved-job cache. A cached response shows
+"Offline, showing saved jobs from {Phoenix time}." A new service worker waits
+until Reload, or until the next time the page is hidden. Public marketing
+URLs are excluded from the navigation fallback so the prerendered HTML still
+loads. `manifest.webmanifest` plus 192 and 512 icons scaled from the existing
+apple-touch icon make the field app installable. The worker registers in
+production only.
+
+### Fixed — duplicate Xero drafts, held growth mail, and owner list pages (2026-12-01)
+A Xero draft that timed out, or a deploy that stopped the process mid-file, could
+leave a draft in Xero and then file a second one. The invoice id is saved as soon
+as Xero returns it. The job id is stored in the invoice Reference, and the next
+run reuses a draft with that Reference instead of creating another. The draft lock
+lasts 15 minutes, and only the run that took the lock can release it. Pricing,
+contacts, and the rest of the draft steps are unchanged. Tests mock Xero and do
+not create contacts.
+
+Growth touch and intro emails now use the same shop-mail switch as booking mail.
+While `SHOP_EMAILS_ENABLED` is off they are written to the held-email list and
+stay approved, so they are not marked sent. SMS is unchanged.
+
+Assist can no longer mark a job complete by setting its status. Completing a job
+goes through the same completion call as the dispatch board, which files the
+invoice and charges.
+
+Owner lists that used to stop at 100 or 200 rows (invites, shop requests, the
+email log, and the held-email list) return one page at a time, newest first, and
+the screens have Previous and Next. A page is 50 rows.
+
+The dispatch board completion form records PASS or FAIL and optional notes, the
+same fields as the field screen. It still asks for the calibration type, POP, and
+the signed post-scan.
+
+The shop day map no longer includes coordinates for stops that belong to another
+shop. Those stops are a time window and a route position. The shop's own jobs are
+unchanged.
+
 ### Added — shop arrival windows (2026-12-01)
 The shop portal and the same-day add-on (the same Book screen, today's date)
 offer three America/Phoenix arrival windows: 8:00–12:00, 10:00–2:00, and
@@ -44,9 +99,10 @@ keeps the window and is refused when that window can no longer be reached.
 and book paths still use exact times. A portal book that sends only
 `scheduled_start` (the before-8 approval path and existing tests) is
 unchanged. The confirmation email names the window. The shop sees "Around
-…" for its own job. Another shop's stop on the day map is still route order,
-the window or the exact span, and a block-rounded pin — no name and no ETA.
-VROOM was not added; it needs a binary and a host. See the pull request.
+…" for its own job. Another shop's stop is route order and the window or the
+exact span. Coordinates, the shop name, and the sequenced arrival stay off
+that stop. VROOM was not added; it needs a binary and a host. See the pull
+request.
 
 ### Fixed — Charge Now and live card-form key (2026-12-01)
 Money → Charges **Charge Now** uses the same off-session charge as **Charge card now**.

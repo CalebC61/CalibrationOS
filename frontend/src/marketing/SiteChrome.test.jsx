@@ -9,7 +9,7 @@ jest.mock("../lib/api", () => ({
 }));
 
 jest.mock("axios", () => {
-  const instance = { get: jest.fn(), post: jest.fn(), interceptors: { request: { use: jest.fn() } } };
+  const instance = { get: jest.fn(), post: jest.fn(), interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } } };
   return {
     __esModule: true,
     default: { get: jest.fn(), post: jest.fn(), create: jest.fn(() => instance) },

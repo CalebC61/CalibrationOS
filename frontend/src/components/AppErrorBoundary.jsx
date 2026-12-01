@@ -1,4 +1,5 @@
 import { Component } from "react";
+import { isFailedFetch } from "../lib/fetchSignals";
 import Brand from "./Brand";
 
 export function reportClientError({ message, stack, source, path }) {
@@ -124,6 +125,10 @@ export default class AppErrorBoundary extends Component {
   };
 
   onRejection = (event) => {
+    if (isFailedFetch(event.reason)) {
+      if (event.preventDefault) event.preventDefault();
+      return;
+    }
     if (event.preventDefault) event.preventDefault();
     const reason = event.reason;
     const error = reason instanceof Error ? reason : null;

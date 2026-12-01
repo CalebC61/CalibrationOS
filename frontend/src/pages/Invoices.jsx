@@ -1,16 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { noteFetchError, noteFetchSuccess } from "../lib/connectivity";
 import { useRefreshOnShow } from "../lib/refreshOnShow";
+import { useGuardedLoad } from "../lib/retryLoad";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
 
 export default function Invoices({ bare = false }) {
   const [invs, setInvs] = useState([]);
   const [fees, setFees] = useState([]);
-  const load = useCallback(() => {
-    api.get("/invoices").then(r => setInvs(r.data));
-    api.get("/billing/late-fees").then(r => setFees(r.data.events || [])).catch(() => {});
+  const [loaded, setLoaded] = useState(false);
+  const loadInvoices = useCallback(async () => {
+    const response = await api.get("/invoices");
+    setInvs(response.data);
+    setLoaded(true);
+    noteFetchSuccess(response);
   }, []);
-  useEffect(() => { load(); }, [load]);
+  const loadFees = useCallback(() => api.get("/billing/late-fees").then(r => {
+    setFees(r.data.events || []);
+    noteFetchSuccess(r);
+  }).catch((error) => noteFetchError(error)), []);
+  const load = useCallback(() => Promise.all([loadInvoices(), loadFees()]), [loadInvoices, loadFees]);
+  useGuardedLoad(loadInvoices, [loadInvoices]);
+  useEffect(() => { loadFees(); }, [loadFees]);
   useRefreshOnShow(load);
   return (
     <OwnerPage bare={bare}>
@@ -49,7 +60,7 @@ export default function Invoices({ bare = false }) {
                 <Td>{new Date(i.created_at).toLocaleString()}</Td>
               </tr>
             ))}
-            {invs.length === 0 && <tr><Td colSpan="6" style={{ textAlign: "center", padding: 28 }} className="muted">No invoices yet — complete a job to generate one.</Td></tr>}
+            {loaded && invs.length === 0 && <tr><Td colSpan="6" style={{ textAlign: "center", padding: 28 }} className="muted">No invoices yet — complete a job to generate one.</Td></tr>}
           </tbody>
         </table>
       </div>

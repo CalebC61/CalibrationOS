@@ -99,9 +99,9 @@ test("other stops stay on the map as a time window", async () => {
     }],
   });
   expect(await screen.findByTestId("portal-own-job-job-1")).toBeInTheDocument();
-  expect(screen.getAllByTestId("map-marker")).toHaveLength(2);
+  expect(screen.getAllByTestId("map-marker")).toHaveLength(1);
   expect(screen.getByTestId("portal-other-stop-1")).toHaveTextContent("Stop 1");
-  expect(screen.getByTestId("portal-map-legend")).toHaveTextContent("time window only");
+  expect(screen.getByTestId("portal-other-stops")).toHaveTextContent("Time window only");
   expect(screen.getAllByText(/Honda/).length).toBeGreaterThan(0);
   expect(screen.queryByText(/other shops/i)).not.toBeInTheDocument();
 });
@@ -212,7 +212,9 @@ test("a shop with no jobs of its own still sees the rest of the route", async ()
       arrival_end: "2026-11-18T16:00:00+00:00",
     }],
   });
-  expect(await screen.findByTestId("portal-map")).toBeInTheDocument();
+  expect(await screen.findByTestId("portal-other-stops")).toBeInTheDocument();
+  expect(screen.queryByTestId("portal-map")).not.toBeInTheDocument();
   expect(screen.queryByTestId("portal-day-empty")).not.toBeInTheDocument();
+  expect(screen.getByTestId("portal-other-stop-1")).toHaveTextContent("Stop 1");
   expect(screen.getByText(/No jobs from your shop on this day/)).toBeInTheDocument();
 });

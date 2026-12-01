@@ -1,5 +1,7 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback } from "react";
 import { api } from "../lib/api";
+import { noteFetchSuccess } from "../lib/connectivity";
+import { useGuardedLoad } from "../lib/retryLoad";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
 
 const fmt = (iso) => iso ? new Date(iso).toLocaleString() : "—";
@@ -14,9 +16,15 @@ export default function ChargeQueue({ bare = false }) {
   const [queue, setQueue] = useState([]);
   const [busyId, setBusyId] = useState(null);
   const [errors, setErrors] = useState({}); // job_id -> message
+  const [loaded, setLoaded] = useState(false);
 
-  const load = useCallback(() => api.get("/charge-queue").then(r => setQueue(r.data)), []);
-  useEffect(() => { load(); }, [load]);
+  const load = useCallback(async () => {
+    const response = await api.get("/charge-queue");
+    setQueue(response.data);
+    setLoaded(true);
+    noteFetchSuccess(response);
+  }, []);
+  useGuardedLoad(load, [load]);
 
   const totalPending = queue.reduce((sum, j) => sum + chargeDue(j), 0);
 
@@ -58,7 +66,7 @@ export default function ChargeQueue({ bare = false }) {
         <Metric label="Pending total" value={`$${totalPending.toFixed(2)}`} />
       </div>
 
-      {queue.length === 0 ? (
+      {loaded && queue.length === 0 ? (
         <div className="surface muted" style={{ padding: 24, textAlign: "center" }}>
           No jobs awaiting charge. (Portal shops with completed jobs appear here.)
         </div>

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, phoenixTodayStr } from "../lib/api";
+import { noteFetchError, noteFetchSuccess } from "../lib/connectivity";
+import { isRetryableFailure } from "../lib/fetchSignals";
 import { isIsoDate, readDateInput, writeDateInputValue } from "../lib/dateInput";
 import { portalApi } from "../lib/portalApi";
+import { startRetrying } from "../lib/retryLoad";
 import AddressField from "./AddressField";
 import PortalShell from "./PortalShell";
 import Shell from "./Shell";
@@ -104,48 +107,58 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
         setLoadError("Shop not found");
         return undefined;
       }
-      api.get(`/shops/${shopId}`).then((r) => {
-        if (cancelled) return;
-        const data = r.data || {};
-        const shopAddress = data.address || "";
-        addressRef.current = shopAddress;
-        setShop({ ...data, id: data.id || shopId });
-        setSetup({ allowed: data.booking_open !== false });
-        setAddress(shopAddress);
-        setZoneInfo(shopAddress ? { in_metro: true, reused: true } : null);
-        setNotifyPhone(data.contact_phone || "");
-        setLoadError("");
-      }).catch((e) => {
-        if (cancelled) return;
-        const detail = e.response?.data?.detail;
-        setLoadError(typeof detail === "string" ? detail : "Shop not found");
-      });
+      const stopShop = startRetrying(async () => {
+        try {
+          const response = await api.get(`/shops/${shopId}`);
+          if (cancelled) return;
+          const data = response.data || {};
+          const shopAddress = data.address || "";
+          addressRef.current = shopAddress;
+          setShop({ ...data, id: data.id || shopId });
+          setSetup({ allowed: data.booking_open !== false });
+          setAddress(shopAddress);
+          setZoneInfo(shopAddress ? { in_metro: true, reused: true } : null);
+          setNotifyPhone(data.contact_phone || "");
+          setLoadError("");
+          noteFetchSuccess(response);
+        } catch (e) {
+          if (cancelled) return;
+          if (e?.response?.status === 401 || isRetryableFailure(e)) throw e;
+          const detail = e.response?.data?.detail;
+          setLoadError(typeof detail === "string" ? detail : "Shop not found");
+        }
+      }, () => cancelled);
       api.get("/shops").then((r) => {
         if (cancelled) return;
         const list = Array.isArray(r.data) ? r.data : r.data?.shops;
         setShopList(Array.isArray(list) ? list : []);
-      }).catch(() => {
+      }).catch((error) => {
         if (!cancelled) setShopList([]);
+        noteFetchError(error);
       });
-      return () => { cancelled = true; };
+      return () => { cancelled = true; stopShop(); };
     }
-    portalApi.get("/portal/me").then(r => {
+    const stopShop = startRetrying(async () => {
+      const response = await portalApi.get("/portal/me");
       if (cancelled) return;
-      const shopAddress = r.data.shop.address || "";
+      const shopAddress = response.data.shop.address || "";
       addressRef.current = shopAddress;
-      setShop(r.data.shop);
-      setSetup(r.data.setup);
+      setShop(response.data.shop);
+      setSetup(response.data.setup);
       setAddress(shopAddress);
       setZoneInfo({ in_metro: true, reused: true });
-      setNotifyPhone(r.data.shop.contact_phone || "");
-    });
+      setNotifyPhone(response.data.shop.contact_phone || "");
+      noteFetchSuccess(response);
+    }, () => cancelled);
     portalApi.get("/portal/warranty-jobs").then(r => {
       if (cancelled) return;
       setPastJobs(Array.isArray(r.data) ? r.data : []);
-    }).catch(() => {
+      noteFetchSuccess(r);
+    }).catch((error) => {
       if (!cancelled) setPastJobs([]);
+      noteFetchError(error);
     });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; stopShop(); };
   }, [owner, shopId]);
 
   useEffect(() => {
@@ -193,6 +206,7 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
       else setSlotsMsg("");
     }).catch((e) => {
       if (cancelled || seq !== slotSeq.current) return;
+      noteFetchError(e);
       setSlots([]);
       setSlotsError(true);
       const detail = e.response?.data?.detail;

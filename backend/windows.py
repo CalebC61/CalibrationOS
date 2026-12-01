@@ -81,14 +81,13 @@ def other_stop_times(job: dict) -> tuple:
     return job.get("scheduled_start"), job.get("scheduled_end")
 
 
-def other_stop_payload(job: dict, route_order: int, lat, lng) -> dict:
+def other_stop_payload(job: dict, route_order: int) -> dict:
+    """Route position and the promised span. No coordinates and no ETA."""
     start, end = other_stop_times(job)
     return {
         "route_order": route_order,
         "arrival_start": start,
         "arrival_end": end,
-        "job_lat": lat,
-        "job_lng": lng,
     }
 
 

@@ -1,5 +1,9 @@
 import axios from "axios";
+import { noteFetchError, noteFetchSuccess } from "./connectivity";
+import { shouldExpireStaffSession } from "./fetchSignals";
 import { freshParams } from "./freshGet";
+import { redirectTo } from "./redirect";
+import { clearSavedJobs } from "./savedJobs";
 
 export const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -12,6 +16,22 @@ api.interceptors.request.use((cfg) => {
   if (method === "get") cfg.params = freshParams(cfg.params);
   return cfg;
 });
+
+api.interceptors.response.use(
+  (response) => {
+    noteFetchSuccess(response);
+    return response;
+  },
+  (error) => {
+    if (shouldExpireStaffSession(error)) {
+      setStoredAuth(null);
+      redirectTo("/login");
+    } else {
+      noteFetchError(error);
+    }
+    return Promise.reject(error);
+  },
+);
 
 export function setToken(t) {
   if (t) localStorage.setItem("cos_token", t);
@@ -36,6 +56,7 @@ export function setStoredAuth(d) {
   } else {
     ["cos_token", "cos_role", "cos_name", "cos_tech_id"].forEach(k => localStorage.removeItem(k));
   }
+  clearSavedJobs();
 }
 
 export function isOnDayBoard(job) {

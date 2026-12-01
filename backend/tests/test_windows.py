@@ -184,8 +184,8 @@ def test_other_shop_stop_is_the_window_only():
         "job_lat": 33.111111,
         "job_lng": -111.222222,
     }
-    payload = other_stop_payload(job, 2, 33.111, -111.222)
-    assert set(payload) == {"route_order", "arrival_start", "arrival_end", "job_lat", "job_lng"}
+    payload = other_stop_payload(job, 2)
+    assert set(payload) == {"route_order", "arrival_start", "arrival_end"}
     assert payload["arrival_start"] == at(8).isoformat()
     assert payload["arrival_end"] == at(12).isoformat()
     assert payload["arrival_start"] != job["estimated_arrival"]

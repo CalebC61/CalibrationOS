@@ -630,3 +630,29 @@ a { color: inherit; text-decoration: none; }
   color: var(--text-muted); font-weight: 600; cursor: pointer; transition: all 150ms; }
 .tab-btn.active { color: var(--text-primary); border-bottom-color: var(--accent); }
 .tab-btn:hover { color: var(--text-primary); }
+
+.offline-banner {
+  margin: 0;
+  padding: 10px 16px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: center;
+}
+.update-prompt {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-top: 1px solid var(--border);
+}
+.update-prompt p { margin: 0; font-size: 14px; line-height: 1.4; }

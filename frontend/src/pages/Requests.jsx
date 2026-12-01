@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
+import ListPager, { asPage } from "../components/ListPager";
+
+const PAGE_SIZE = 50;
 
 function asList(data) {
   if (Array.isArray(data)) return data;
@@ -11,6 +14,8 @@ function asList(data) {
 export default function Requests({ bare = false }) {
   const [shops, setShops] = useState([]);
   const [requests, setRequests] = useState([]);
+  const [requestMeta, setRequestMeta] = useState({ total: 0, page: 1, pageSize: PAGE_SIZE });
+  const [requestPage, setRequestPage] = useState(1);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
@@ -22,24 +27,25 @@ export default function Requests({ bare = false }) {
     try {
       const [created, pending] = await Promise.all([
         api.get("/new-shops"),
-        api.get("/shop-requests"),
+        api.get("/shop-requests", { params: { page: requestPage, page_size: PAGE_SIZE } }),
       ]);
       const shopList = asList(created.data);
-      const requestList = asList(pending.data);
-      if (!shopList || !requestList) {
+      const requestPageData = asPage(pending.data, "requests");
+      if (!shopList || !requestPageData) {
         setShops([]);
         setRequests([]);
         setLoadError("Couldn't read shop requests. Reload the page.");
         return;
       }
       setShops(shopList);
-      setRequests(requestList);
+      setRequests(requestPageData.items);
+      setRequestMeta(requestPageData);
     } catch (err) {
       const detail = err.response?.data?.detail;
       setLoadError(typeof detail === "string" ? detail : "Couldn't load shop requests. Reload the page.");
     }
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [requestPage]);
 
   async function review(id, action, body) {
     setBusy(id + action);
@@ -86,8 +92,6 @@ export default function Requests({ bare = false }) {
       setBusy("");
     }
   }
-
-  const pending = requests.filter(row => row.status === "pending");
 
   return (
     <OwnerPage bare={bare}>
@@ -150,23 +154,29 @@ export default function Requests({ bare = false }) {
             </tr>
           </thead>
           <tbody>
-            {pending.map(row => (
+            {requests.map(row => (
               <tr key={row.id} style={{ borderTop: "1px solid var(--border)" }} data-testid={`request-${row.id}`}>
                 <Td>{row.shop_name}</Td>
                 <Td>{row.contact_name}<div className="muted" style={{ fontSize: 12 }}>{row.mobile}<br />{row.email}</div></Td>
                 <Td>{row.address}</Td>
                 <Td>{row.status}</Td>
                 <Td>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button className="btn btn-primary" disabled={!!busy} onClick={() => decide(row.id, "approve")} data-testid={`approve-${row.id}`}>Approve</button>
-                    <button className="btn btn-ghost" disabled={!!busy} onClick={() => decide(row.id, "decline")}>Decline</button>
-                  </div>
+                  {(row.status === "pending" || !row.status) && (
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button className="btn btn-primary" disabled={!!busy} onClick={() => decide(row.id, "approve")} data-testid={`approve-${row.id}`}>Approve</button>
+                      <button className="btn btn-ghost" disabled={!!busy} onClick={() => decide(row.id, "decline")}>Decline</button>
+                    </div>
+                  )}
                 </Td>
               </tr>
             ))}
-            {pending.length === 0 && !loadError && <tr><Td colSpan="5" style={{ textAlign: "center" }} className="muted">No pending requests.</Td></tr>}
+            {requests.length === 0 && !loadError && <tr><Td colSpan="5" style={{ textAlign: "center" }} className="muted">No requests on this page.</Td></tr>}
           </tbody>
         </table>
+        <div style={{ padding: "0 14px 14px" }}>
+          <ListPager page={requestMeta.page} total={requestMeta.total} pageSize={requestMeta.pageSize}
+            onPage={setRequestPage} testId="requests-pager" />
+        </div>
       </div>
     </OwnerPage>
   );
