@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
+import ListPager, { asPage } from "../components/ListPager";
+
+const PAGE_SIZE = 50;
 
 function phoenixStamp(iso) {
   if (!iso) return "";
@@ -26,14 +29,26 @@ function heldEmailDocument(body) {
 
 export default function EmailPreview({ bare = false }) {
   const [rows, setRows] = useState([]);
+  const [meta, setMeta] = useState({ total: 0, page: 1, pageSize: PAGE_SIZE });
+  const [page, setPage] = useState(1);
   const [error, setError] = useState("");
   const [openId, setOpenId] = useState("");
 
   useEffect(() => {
-    api.get("/email-outbox")
-      .then(response => setRows(response.data || []))
+    api.get("/email-outbox", { params: { page, page_size: PAGE_SIZE } })
+      .then(response => {
+        const parsed = asPage(response.data, "emails");
+        if (!parsed) {
+          setRows([]);
+          setError("Couldn't load the email preview.");
+          return;
+        }
+        setRows(parsed.items);
+        setMeta(parsed);
+        setError("");
+      })
       .catch(() => setError("Couldn't load the email preview."));
-  }, []);
+  }, [page]);
 
   return (
     <OwnerPage bare={bare}>
@@ -89,6 +104,8 @@ export default function EmailPreview({ bare = false }) {
             );
           })}
         </div>
+        <ListPager page={meta.page} total={meta.total} pageSize={meta.pageSize}
+          onPage={setPage} testId="email-preview-pager" />
       </div>
     </OwnerPage>
   );

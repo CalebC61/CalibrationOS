@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
+import ListPager, { asPage } from "../components/ListPager";
+
+const PAGE_SIZE = 50;
 
 export default function Invites({ bare = false }) {
   const [shops, setShops] = useState([]);
   const [invites, setInvites] = useState([]);
+  const [inviteMeta, setInviteMeta] = useState({ total: 0, page: 1, pageSize: PAGE_SIZE });
+  const [invitePage, setInvitePage] = useState(1);
   const [emailLog, setEmailLog] = useState({ sent: [], pending_manual: [] });
+  const [pendingMeta, setPendingMeta] = useState({ total: 0, page: 1, pageSize: PAGE_SIZE });
+  const [pendingPage, setPendingPage] = useState(1);
   const [selectedShop, setSelectedShop] = useState("");
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
@@ -15,24 +22,30 @@ export default function Invites({ bare = false }) {
   async function load() {
     setLoadError("");
     try {
-      const [s, i, e] = await Promise.all([api.get("/shops"), api.get("/invites"), api.get("/email-log")]);
+      const [s, i, e] = await Promise.all([
+        api.get("/shops"),
+        api.get("/invites", { params: { page: invitePage, page_size: PAGE_SIZE } }),
+        api.get("/email-log", { params: { page: 1, page_size: PAGE_SIZE, pending_page: pendingPage } }),
+      ]);
       const shopList = Array.isArray(s.data) ? s.data : null;
-      const inviteList = Array.isArray(i.data) ? i.data : null;
+      const invitePageData = asPage(i.data, "invites");
       const sent = e.data && Array.isArray(e.data.sent) ? e.data.sent : null;
-      const pending = e.data && Array.isArray(e.data.pending_manual) ? e.data.pending_manual : null;
-      if (!shopList || !inviteList || !sent || !pending) {
+      const pendingPageData = asPage(e.data, "pending_manual", { pageKey: "pending_page", totalKey: "pending_total" });
+      if (!shopList || !invitePageData || !sent || !pendingPageData) {
         setLoadError("Couldn't read shops or invites. Reload the page.");
         return;
       }
       setShops(shopList);
-      setInvites(inviteList);
-      setEmailLog({ sent, pending_manual: pending });
+      setInvites(invitePageData.items);
+      setInviteMeta(invitePageData);
+      setEmailLog({ sent, pending_manual: pendingPageData.items });
+      setPendingMeta(pendingPageData);
     } catch (err) {
       const detail = err.response?.data?.detail;
       setLoadError(typeof detail === "string" ? detail : "Couldn't load shops or invites. Reload the page.");
     }
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [invitePage, pendingPage]);
 
   async function resend(id) {
     setBusy(true);
@@ -130,18 +143,24 @@ export default function Invites({ bare = false }) {
             {invites.length === 0 && !loadError && <tr><Td colSpan="6" style={{ textAlign: "center", padding: 24 }} className="muted">No invitations yet.</Td></tr>}
           </tbody>
         </table>
+        <div style={{ padding: "0 14px 14px" }}>
+          <ListPager page={inviteMeta.page} total={inviteMeta.total} pageSize={inviteMeta.pageSize}
+            onPage={setInvitePage} testId="invites-pager" />
+        </div>
       </div>
 
       {emailLog.pending_manual.length > 0 && (
         <>
           <h2 className="h3" style={{ marginBottom: 10 }}>Manual-send queue (no Resend key)</h2>
           <div className="surface" style={{ padding: 12 }}>
-            {emailLog.pending_manual.slice(0, 10).map(e => (
-              <div key={e.id} className="elevated" style={{ padding: 10, marginBottom: 8 }}>
+            {emailLog.pending_manual.map(e => (
+              <div key={e.id} className="elevated" style={{ padding: 10, marginBottom: 8 }} data-testid={`manual-send-${e.id}`}>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>→ {e.to}</div>
                 <div className="muted" style={{ fontSize: 12 }}>{e.subject}</div>
               </div>
             ))}
+            <ListPager page={pendingMeta.page} total={pendingMeta.total} pageSize={pendingMeta.pageSize}
+              onPage={setPendingPage} testId="manual-send-pager" />
           </div>
         </>
       )}

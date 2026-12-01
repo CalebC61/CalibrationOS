@@ -217,9 +217,9 @@ def test_day_map_shows_the_route_and_strips_other_shops(monkeypatch):
         "route_order": 1,
         "arrival_start": when,
         "arrival_end": done,
-        "job_lat": 33.111,
-        "job_lng": -111.222,
     }]
+    assert "job_lat" not in body["others"][0]
+    assert "job_lng" not in body["others"][0]
     leaked = (
         "SECRET-OTHER-ADDRESS", "SecretOther", "Secret Shop", "SecretMake",
         "SECRETVIN", "SECRET-NOTES", "+16025550999", "job-secret", "33.111111",
@@ -233,8 +233,10 @@ def test_day_map_shows_the_route_and_strips_other_shops(monkeypatch):
     stranger = seen.json()
     assert stranger["own"] == []
     assert [stop["route_order"] for stop in stranger["others"]] == [1, 2]
-    assert stranger["others"][1]["job_lat"] == 33.448
-    assert stranger["others"][1]["job_lng"] == -112.073
+    assert "job_lat" not in stranger["others"][1]
+    assert "job_lng" not in stranger["others"][1]
+    assert "33.448" not in seen.text
+    assert "33.111" not in mine.text
     for secret in ("Ng", "Honda", "Ada Glass", STREET, "job-own", "1HGCM82633A123456", "Use the side gate"):
         assert secret not in seen.text
 

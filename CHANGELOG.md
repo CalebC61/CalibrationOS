@@ -15,6 +15,35 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Fixed — duplicate Xero drafts, held growth mail, and owner list pages (2026-12-01)
+A Xero draft that timed out, or a deploy that stopped the process mid-file, could
+leave a draft in Xero and then file a second one. The invoice id is saved as soon
+as Xero returns it. The job id is stored in the invoice Reference, and the next
+run reuses a draft with that Reference instead of creating another. The draft lock
+lasts 15 minutes, and only the run that took the lock can release it. Pricing,
+contacts, and the rest of the draft steps are unchanged. Tests mock Xero and do
+not create contacts.
+
+Growth touch and intro emails now use the same shop-mail switch as booking mail.
+While `SHOP_EMAILS_ENABLED` is off they are written to the held-email list and
+stay approved, so they are not marked sent. SMS is unchanged.
+
+Assist can no longer mark a job complete by setting its status. Completing a job
+goes through the same completion call as the dispatch board, which files the
+invoice and charges.
+
+Owner lists that used to stop at 100 or 200 rows (invites, shop requests, the
+email log, and the held-email list) return one page at a time, newest first, and
+the screens have Previous and Next. A page is 50 rows.
+
+The dispatch board completion form records PASS or FAIL and optional notes, the
+same fields as the field screen. It still asks for the calibration type, POP, and
+the signed post-scan.
+
+The shop day map no longer includes coordinates for stops that belong to another
+shop. Those stops are a time window and a route position. The shop's own jobs are
+unchanged.
+
 ### Fixed — Charge Now and live card-form key (2026-12-01)
 Money → Charges **Charge Now** uses the same off-session charge as **Charge card now**.
 The amount includes a late fee. The idempotency key stays on the current attempt.

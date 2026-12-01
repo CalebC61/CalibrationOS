@@ -116,7 +116,7 @@ from onboarding import (
     reused_shop_pin, sender_email_problem, shop_card_backfill, shop_contact_errors,
     welcome_email_html,
 )
-from owner_reads import owner_documents, public_invite
+from owner_reads import owner_documents, public_invite, slice_page
 from client_views import public_shop as client_shop, public_shop_user, public_staff
 # Invite, reset, and portal links. A blank FRONTEND_URL uses the public site.
 FRONTEND_URL = resolve_frontend_url(_env("FRONTEND_URL"), PUBLIC_SITE_URL)
@@ -1023,25 +1023,55 @@ async def _latest_scan(job_id: str):
     return None, None, None
 
 
-async def _acquire_xero_lock(job_id: str) -> bool:
+# Long enough for a slow Xero draft (create, PDF, attachments). A deploy that
+# kills the process leaves the lock until this window passes. 3 minutes was
+# short enough for a second run to start and file another draft.
+XERO_DRAFT_LOCK_MINUTES = 15
+
+
+async def _acquire_xero_lock(job_id: str) -> Optional[str]:
+    """Take the draft lock. The returned token is the only key that can release it."""
+    token = gen_id()
     now = now_utc()
-    stale = iso(now - timedelta(minutes=3))
+    stale = iso(now - timedelta(minutes=XERO_DRAFT_LOCK_MINUTES))
     res = await db.jobs.update_one(
         {"id": job_id, "$or": [
             {"xero_draft_lock": {"$exists": False}},
             {"xero_draft_lock": None},
+            {"xero_draft_lock": ""},
             {"xero_draft_lock_at": {"$lt": stale}},
         ]},
-        {"$set": {"xero_draft_lock": "open", "xero_draft_lock_at": iso(now)}},
+        {"$set": {"xero_draft_lock": token, "xero_draft_lock_at": iso(now)}},
     )
-    return res.modified_count == 1
+    if getattr(res, "modified_count", 0) != 1:
+        return None
+    return token
 
 
-async def _release_xero_lock(job_id: str) -> None:
+async def _release_xero_lock(job_id: str, token: Optional[str] = None) -> None:
+    """Release the lock only when this run still owns it."""
+    if not token:
+        return
     await db.jobs.update_one(
-        {"id": job_id},
+        {"id": job_id, "xero_draft_lock": token},
         {"$unset": {"xero_draft_lock": "", "xero_draft_lock_at": ""}},
     )
+
+
+async def _save_xero_invoice_id(job_id: str, state: dict) -> None:
+    """Persist the invoice id before attachments, so a crash cannot file a second draft."""
+    invoice_id = (state or {}).get("invoice_id")
+    if not job_id or not invoice_id:
+        return
+    stored = dict(state or {})
+    stored.pop("contact_id_to_save", None)
+    await db.jobs.update_one({"id": job_id}, {"$set": {
+        "xero_invoice_id": invoice_id,
+        "xero_invoice_number": stored.get("invoice_number"),
+        "xero_invoice_url": stored.get("url"),
+        "xero_draft_state": stored,
+        "updated_at": iso(now_utc()),
+    }})
 
 
 async def _save_xero_result(job: dict, shop: dict, result: dict) -> None:
@@ -1176,7 +1206,8 @@ async def create_invoice_for_job(job_id: str) -> dict:
         }
         await _notify_maddy(job, shop, result)
         return public_xero(result)
-    if not await _acquire_xero_lock(job_id):
+    lock_token = await _acquire_xero_lock(job_id)
+    if not lock_token:
         fresh = await db.jobs.find_one({"id": job_id}, {"_id": 0}) or {}
         if draft_is_finished(state_from_job(fresh)):
             return _xero_public_from_job(fresh)
@@ -1217,6 +1248,14 @@ async def create_invoice_for_job(job_id: str) -> dict:
         standard = {key: float(value["price"]) for key, value in STANDARD_PRICING.items()}
         special = {key: dict(card) for key, card in SPECIAL_WHOLESALE.items()}
         gateway = HttpXeroGateway(access, owner["xero_tenant_id"], XERO_API_BASE)
+        loop = asyncio.get_running_loop()
+
+        def persist_invoice(snapshot: dict) -> None:
+            fut = asyncio.run_coroutine_threadsafe(
+                _save_xero_invoice_id(job_id, snapshot), loop,
+            )
+            fut.result(timeout=20)
+
         result = await asyncio.to_thread(
             file_calibration_draft,
             job=job,
@@ -1230,6 +1269,7 @@ async def create_invoice_for_job(job_id: str) -> dict:
             special_rates=special,
             gateway=gateway,
             state=state,
+            persist_invoice=persist_invoice,
         )
         await _save_xero_result(job, shop, result)
         await _notify_maddy(job, shop, result)
@@ -1239,7 +1279,7 @@ async def create_invoice_for_job(job_id: str) -> dict:
             logger.warning("[XERO] job %s needs attention: %s", job_id, result.get("reason"))
         return public_xero(result)
     finally:
-        await _release_xero_lock(job_id)
+        await _release_xero_lock(job_id, lock_token)
 
 # ---------- Constants ----------
 STANDARD_PRICING = {
@@ -1376,7 +1416,9 @@ class JobEditIn(BaseModel):
     warranty_of_job_id: Optional[str] = None
 
 class JobStatusUpdate(BaseModel):
-    status: Literal["driving", "on_site", "complete", "cancelled"]
+    # complete is not a status flip. Completing a job goes through /jobs/{id}/complete,
+    # which prices the job, files the invoice, and charges.
+    status: Literal["driving", "on_site", "cancelled"]
 
 class JobComplete(BaseModel):
     result: Literal["pass", "fail"]
@@ -2262,6 +2304,18 @@ async def _send_booking_message(message: dict | None, audience: str = "shop"):
         meta=message.get("meta"),
         reply_to=message.get("reply_to"),
     )
+
+
+async def deliver_shop_email(to, subject, html, kind="transactional", meta=None, reply_to=None):
+    """Shop-audience mail. Held in the outbox while SHOP_EMAILS_ENABLED is off."""
+    return await _send_booking_message({
+        "to": to,
+        "subject": subject,
+        "html": html,
+        "kind": kind,
+        "meta": meta,
+        "reply_to": reply_to,
+    }, "shop")
 
 
 def _portal_job_url(job_id: str) -> str:
@@ -4866,13 +4920,14 @@ async def resend_invite(invite_id: str, tech=Depends(require_owner)):
     return public_invite(await _issue_invite(shop, old["recipient_email"], previous_id=invite_id))
 
 @api.get("/invites")
-async def list_invites(tech=Depends(require_owner)):
-    """Every invite, newest first. The raw token is not included."""
-    invites = await owner_documents(db.invites, limit=200, sort_key="created_at", reverse=True)
+async def list_invites(page: int = 1, page_size: int = 50, tech=Depends(require_owner)):
+    """Every invite, newest first, one page at a time. The raw token is not included."""
+    invites = await owner_documents(db.invites, limit=None, sort_key="created_at", reverse=True)
     rows = [public_invite(row) for row in invites]
+    page_rows, total, page, page_size = slice_page(rows, page, page_size)
     held = sum(1 for row in rows if row.get("email_status") == "held")
-    logger.info("[INVITES] owner list %s held %s", len(rows), held)
-    return rows
+    logger.info("[INVITES] owner list %s held %s", total, held)
+    return {"invites": page_rows, "total": total, "page": page, "page_size": page_size}
 
 def _invite_unusable(inv: dict) -> Optional[dict]:
     if inv.get("status") == "revoked":
@@ -5806,17 +5861,18 @@ def _public_shop_request(doc: dict) -> dict:
 
 
 @api.get("/shop-requests")
-async def list_shop_requests(tech=Depends(require_owner)):
+async def list_shop_requests(page: int = 1, page_size: int = 50, tech=Depends(require_owner)):
     """Every shop account request, newest first.
 
     Do not sort inside the query. A sorted find can use an index and leave out
     documents that are not in that index, which is an empty page for the owner
     even though the insert succeeded. Read the collection, then order here.
     """
-    docs = await owner_documents(db.shop_requests, limit=200, sort_key="created_at", reverse=True)
+    docs = await owner_documents(db.shop_requests, limit=None, sort_key="created_at", reverse=True)
     rows = [_public_shop_request(doc) for doc in docs]
-    logger.info("[SHOP REQUEST] owner list %s", len(rows))
-    return rows
+    page_rows, total, page, page_size = slice_page(rows, page, page_size)
+    logger.info("[SHOP REQUEST] owner list %s", total)
+    return {"requests": page_rows, "total": total, "page": page, "page_size": page_size}
 
 
 @api.post("/shop-requests/{request_id}/approve")
@@ -6033,14 +6089,6 @@ async def portal_document_download(job_id: str, doc_id: str, su=Depends(get_curr
     return Response(content=binary, media_type=doc.get("content_type", "application/octet-stream"),
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
 
-def _block_coord(value):
-    """About a block. Three decimal degrees is roughly 100 meters."""
-    try:
-        return round(float(value), 3)
-    except (TypeError, ValueError):
-        return None
-
-
 def _route_sort_key(job: dict):
     sequence = job.get("sequence_order")
     return (sequence is None, sequence if sequence is not None else 0, job.get("scheduled_start") or "")
@@ -6049,15 +6097,13 @@ def _route_sort_key(job: dict):
 def _other_stop(job: dict, route_order: int) -> dict:
     """A stop on the owner's route that belongs to another shop.
 
-    The pin can be drawn. Nothing that names the shop, the customer, the
-    vehicle, or the exact address is included, and the job id is left off.
+    The shop day view shows the time window only. Coordinates, the shop, the
+    customer, the vehicle, the address, and the job id are left off.
     """
     return {
         "route_order": route_order,
         "arrival_start": job.get("scheduled_start"),
         "arrival_end": job.get("scheduled_end"),
-        "job_lat": _block_coord(job.get("job_lat")),
-        "job_lng": _block_coord(job.get("job_lng")),
     }
 
 
@@ -6066,8 +6112,7 @@ async def portal_day_map(date_str: Optional[str] = None, su=Depends(get_current_
     """Every stop on the owner's route for one America/Phoenix civil date.
 
     Omitted, `date_str` is today's Phoenix date. This shop's jobs are returned
-    in full. Another shop's stop is a time window, a route position, and a
-    coordinate rounded to about a block.
+    in full. Another shop's stop is a time window and a route position.
     """
     if date_str:
         d = datetime.strptime(date_str, "%Y-%m-%d").date()
@@ -6180,31 +6225,45 @@ async def skip_charge(job_id: str, body: SkipChargeIn, tech=Depends(require_owne
 
 # ---------- Email log ----------
 @api.get("/email-log")
-async def email_log(tech=Depends(require_owner)):
-    logs = await owner_documents(db.email_log, limit=100, sort_key="sent_at", reverse=True)
+async def email_log(
+    page: int = 1,
+    page_size: int = 50,
+    pending_page: int = 1,
+    tech=Depends(require_owner),
+):
+    logs = await owner_documents(db.email_log, limit=None, sort_key="sent_at", reverse=True)
     pending = await owner_documents(
         db.admin_notifications,
         query={"subject": {"$regex": "^\\[MANUAL SEND\\]"}},
-        limit=50,
+        limit=None,
         sort_key="sent_at",
         reverse=True,
     )
-    logger.info("[EMAIL LOG] owner list sent %s pending %s", len(logs), len(pending))
-    return {"sent": logs, "pending_manual": pending}
+    sent, sent_total, page, page_size = slice_page(logs, page, page_size)
+    pending_rows, pending_total, pending_page, _pending_size = slice_page(pending, pending_page, page_size)
+    logger.info("[EMAIL LOG] owner list sent %s pending %s", sent_total, pending_total)
+    return {
+        "sent": sent,
+        "pending_manual": pending_rows,
+        "sent_total": sent_total,
+        "pending_total": pending_total,
+        "page": page,
+        "page_size": page_size,
+        "pending_page": pending_page,
+    }
 
 @api.get("/email-outbox")
-async def list_email_outbox(tech=Depends(require_owner)):
-    """Read-only list of emails that were held instead of sent."""
+async def list_email_outbox(page: int = 1, page_size: int = 50, tech=Depends(require_owner)):
+    """One page of emails that were held instead of sent. Nothing here sends mail."""
     store = getattr(db, "email_outbox", None)
     if store is None:
-        return []
+        return {"emails": [], "total": 0, "page": 1, "page_size": 50}
     try:
-        rows = await store.find({}, {"_id": 0}).to_list(200)
+        rows = await owner_documents(store, limit=None, sort_key="created_at", reverse=True)
     except Exception as exc:
         logger.warning("email outbox unreadable: %s", exc)
-        return []
-    rows.sort(key=lambda row: row.get("created_at") or "", reverse=True)
-    return [
+        return {"emails": [], "total": 0, "page": 1, "page_size": 50}
+    shown = [
         {
             "id": row.get("id"),
             "to": row.get("to"),
@@ -6214,8 +6273,10 @@ async def list_email_outbox(tech=Depends(require_owner)):
             "audience": row.get("audience"),
             "kind": row.get("kind"),
         }
-        for row in rows[:100]
+        for row in rows
     ]
+    page_rows, total, page, page_size = slice_page(shown, page, page_size)
+    return {"emails": page_rows, "total": total, "page": page, "page_size": page_size}
 
 # ---------- Seed ----------
 async def seed_data():
@@ -7110,6 +7171,7 @@ if GROWTH_MODULE_ENABLED:
     from growth.routes import build_growth_router
     api.include_router(build_growth_router(
         db=db, require_owner=require_owner, mock_send_sms=mock_send_sms, send_email=send_email,
+        deliver_shop_email=deliver_shop_email,
     ))
 if ASSIST_MODULE_ENABLED:
     from assist.routes import build_assist_router

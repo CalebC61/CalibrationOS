@@ -288,11 +288,13 @@ def file_calibration_draft(
     special_rates,
     gateway,
     state=None,
+    persist_invoice=None,
 ) -> dict:
     """Create or finish the one draft for this job.
 
     `state` is what was saved last time. When it already has an invoice id,
-    this does not call create again.
+    this does not call create again. `persist_invoice` runs as soon as an
+    invoice id is known, before attachments, so a timeout cannot open a second draft.
     """
     state = dict(state or {})
     try:
@@ -300,7 +302,7 @@ def file_calibration_draft(
             job=job, shop=shop, vehicle=vehicle, calibration_type=calibration_type,
             pop=pop, scan_pdf=scan_pdf, scan_name=scan_name,
             standard_prices=standard_prices, special_rates=special_rates,
-            gateway=gateway, state=state,
+            gateway=gateway, state=state, persist_invoice=persist_invoice,
         )
     except XeroCallError as exc:
         return _fail(state, str(exc)[:500] or "Xero did not accept the draft.")
@@ -309,8 +311,33 @@ def file_calibration_draft(
         return _fail(state, str(exc)[:500] or "The Xero draft did not finish.")
 
 
+def _remember_invoice(state: dict, persist_invoice) -> None:
+    """Hand the invoice id to the caller before any later Xero call."""
+    if persist_invoice is None or not state.get("invoice_id"):
+        return
+    persist_invoice(dict(state))
+
+
+def _existing_draft(gateway, reference: str):
+    """A DRAFT already filed for this job id, or None.
+
+    Only a draft is reused. The lookup does not create a contact or an invoice.
+    """
+    reference = str(reference or "").strip()
+    finder = getattr(gateway, "find_invoices_by_reference", None)
+    if not reference or not callable(finder):
+        return None
+    found = list(finder(reference) or [])
+    for invoice in found:
+        if str(invoice.get("Status") or "").upper() != "DRAFT":
+            continue
+        if invoice.get("InvoiceID"):
+            return invoice
+    return None
+
+
 def _file(*, job, shop, vehicle, calibration_type, pop, scan_pdf, scan_name,
-          standard_prices, special_rates, gateway, state) -> dict:
+          standard_prices, special_rates, gateway, state, persist_invoice=None) -> dict:
     if draft_is_finished(state):
         return _pack(state)
     if state.get("remote_status") and str(state.get("remote_status")).upper() != "DRAFT":
@@ -326,28 +353,41 @@ def _file(*, job, shop, vehicle, calibration_type, pop, scan_pdf, scan_name,
         opening = state["pop_amount"] if state.get("pop_amount") else state.get("wholesale")
         lines, keys = _money_lines(state, opening)
         state["line_keys"] = keys
-        body = invoice_body(
-            contact_id=state["contact_id"],
-            date=state["date"],
-            branding_theme_id=state["branding_theme_id"],
-            line_items=lines,
-        )
-        # Draft only. The HTTP gateway also refuses to send any other status.
-        body["Status"] = "DRAFT"
-        created = gateway.create_invoice(body)
-        _capture(created, state)
-        if not state.get("invoice_id"):
-            return _fail(state, "Xero did not return an invoice id. Nothing else was filed.")
-        remote = str(created.get("Status") or "").upper()
-        if remote != "DRAFT":
-            state["remote_status"] = remote
-            return _fail(
-                state,
-                f"Xero returned {created.get('Status')} instead of a draft. It was not sent.",
+        reference = str((job or {}).get("id") or "").strip()
+        existing = _existing_draft(gateway, reference)
+        if existing:
+            _capture(existing, state)
+            state["remote_status"] = "DRAFT"
+            if not state.get("pop_amount"):
+                state["wholesale_applied"] = True
+            _remember_invoice(state, persist_invoice)
+        else:
+            body = invoice_body(
+                contact_id=state["contact_id"],
+                date=state["date"],
+                branding_theme_id=state["branding_theme_id"],
+                line_items=lines,
             )
-        state["remote_status"] = "DRAFT"
-        if not state.get("pop_amount"):
-            state["wholesale_applied"] = True
+            # Draft only. The HTTP gateway also refuses to send any other status.
+            # Reference is the job id so a lost response can be found on the next run.
+            body["Status"] = "DRAFT"
+            if reference:
+                body["Reference"] = reference[:255]
+            created = gateway.create_invoice(body)
+            _capture(created, state)
+            if not state.get("invoice_id"):
+                return _fail(state, "Xero did not return an invoice id. Nothing else was filed.")
+            _remember_invoice(state, persist_invoice)
+            remote = str(created.get("Status") or "").upper()
+            if remote != "DRAFT":
+                state["remote_status"] = remote
+                return _fail(
+                    state,
+                    f"Xero returned {created.get('Status')} instead of a draft. It was not sent.",
+                )
+            state["remote_status"] = "DRAFT"
+            if not state.get("pop_amount"):
+                state["wholesale_applied"] = True
 
     pop_bytes = None
     if state.get("pop_amount") and not state.get("pop_attached"):
@@ -436,6 +476,16 @@ class HttpXeroGateway:
             params={"where": f'Name=="{safe}"'},
         )
         return resp.json().get("Contacts") or []
+
+    def find_invoices_by_reference(self, reference: str) -> list:
+        """Invoices whose Reference is this job id. Does not create anything."""
+        safe = str(reference).replace('"', '\\"')
+        resp = self._request(
+            "GET", f"{self.api_base}/Invoices",
+            headers=self._headers(),
+            params={"where": f'Reference=="{safe}"'},
+        )
+        return resp.json().get("Invoices") or []
 
     def list_items(self) -> list:
         resp = self._request("GET", f"{self.api_base}/Items", headers=self._headers())

@@ -127,7 +127,9 @@ def test_submitted_request_shows_in_the_owner_list(monkeypatch):
         assert created["ok"] is True
         assert sent and sent[0]["kind"] == "shop_request"
         assert "TEST Jarvis Signup Shop" in sent[0]["subject"]
-        rows = await server.list_shop_requests(tech={"id": "owner", "role": "owner"})
+        page = await server.list_shop_requests(tech={"id": "owner", "role": "owner"})
+        rows = page["requests"]
+        assert page["total"] == 2
         assert [row["shop_name"] for row in rows] == ["TEST Jarvis Signup Shop", "Older Glass"]
         fresh = rows[0]
         assert fresh["status"] == "pending"
