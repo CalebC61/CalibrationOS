@@ -15,6 +15,12 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Fixed — date-bound job edit tests (2026-12-01)
+Eight tests in `backend/tests/test_job_edits.py` book days in Thanksgiving week
+2026. Once those days passed, four failed with "That date is in the past." on
+`main` as well. A `week_before_thanksgiving` fixture now pins `server.now_utc`
+to 2026-11-17 for those tests. Test-only; no app change.
+
 ### Added — public pages ship as static HTML (2026-12-01)
 The seven public pages (`/`, `/services`, `/pricing`, `/service-area`, `/about`,
 `/faq`, `/contact`) were an empty `<div id="root">` until JavaScript ran, so
