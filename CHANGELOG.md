@@ -15,6 +15,20 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Fixed — Charge Now and live card-form key (2026-12-01)
+Money → Charges **Charge Now** uses the same off-session charge as **Charge card now**.
+The amount includes a late fee. The idempotency key stays on the current attempt.
+A real card decline advances that attempt and sends the decline email. A network,
+timeout, or other Stripe error does not: the job is marked for the owner to check
+in Stripe, and the next try reuses the same key. Charge mode charges the card
+before any payable Stripe invoice is created. After a successful charge, the
+invoice is recorded as paid. If that paid mark fails, the invoice is voided.
+`BILLING_ENABLED` and `SHOP_EMAILS_ENABLED` are unchanged. Nothing is switched live.
+
+The card form still refuses a `pk_live_` publishable key unless
+`REACT_APP_ALLOW_LIVE_STRIPE` is true (also `1`, `yes`, or `on`). That flag is
+unset. A `pk_test_` key behaves as before.
+
 ### Fixed — shop edits, self-serve rates, and database indexes (2026-12-01)
 A shop can change one of its jobs only while the job is booked or waiting for
 approval. Driving, on site, complete, cancelled, declined, and any other status

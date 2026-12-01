@@ -94,14 +94,16 @@ accurate. The companion files are `EMERGENT.md` (handoff back to Emergent) and
   Stripe customer/payment-method ids are not in it. The client gets `xero_connected` and
   `xero_org_name`, and shop users get `has_payment_method`.
 
-### Card charging (2026-07-21) — done, reuses the existing STRIPE_API_KEY, set on Emergent's side
-- `POST /api/charge-queue/{job_id}/charge` (owner-only, from the Charge Queue page) charges a
-  completed job's card on file — off-session, idempotent per job. `POST
-  /api/charge-queue/{job_id}/skip` marks a job billed outside Stripe instead. See
-  `backend/charging.py` + `CHANGELOG.md` for the full design (decline/requires_action handling,
-  why nothing auto-charges). **Gated by the same `STRIPE_API_KEY` placeholder-check already used
-  for card capture** — no new env var. Once a **live** Stripe key is set, charging goes live
-  automatically; no separate toggle.
+### Card charging (2026-07-21, charge path aligned 2026-12-01)
+- `POST /api/charge-queue/{job_id}/charge` (Money → Charges) and
+  `POST /api/jobs/{job_id}/charge-card` use the same off-session charge. The amount is the
+  job price plus any late fee. The idempotency key stays on the current attempt. Only a card
+  decline advances the attempt and sends the decline email. A network or other Stripe error
+  is marked for the owner to check in Stripe and is not retried with a new key.
+- Charge mode charges the card before it creates a Stripe invoice, then records that invoice
+  as paid. `POST /api/charge-queue/{job_id}/skip` still marks a job billed outside Stripe.
+- A live secret key is ignored until `BILLING_ENABLED` is on. The card form ignores `pk_live_`
+  until `REACT_APP_ALLOW_LIVE_STRIPE` is true. Neither switch is turned on.
 - Recommended before trusting this with real money: run one charge through Stripe **test mode**
   first (`sk_test_...` key + card `4242 4242 4242 4242`, any future expiry/CVC) to see the full
   setup→charge cycle succeed before switching to a live key.

@@ -4,6 +4,12 @@ import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
 
 const fmt = (iso) => iso ? new Date(iso).toLocaleString() : "—";
 
+export function chargeDue(job) {
+  const price = Number(job && job.price) || 0;
+  const late = Number(job && job.late_fee) || 0;
+  return Math.round((price + late) * 100) / 100;
+}
+
 export default function ChargeQueue({ bare = false }) {
   const [queue, setQueue] = useState([]);
   const [busyId, setBusyId] = useState(null);
@@ -12,7 +18,7 @@ export default function ChargeQueue({ bare = false }) {
   const load = useCallback(() => api.get("/charge-queue").then(r => setQueue(r.data)), []);
   useEffect(() => { load(); }, [load]);
 
-  const totalPending = queue.reduce((sum, j) => sum + j.price, 0);
+  const totalPending = queue.reduce((sum, j) => sum + chargeDue(j), 0);
 
   async function chargeNow(jobId) {
     setBusyId(jobId);
@@ -70,7 +76,12 @@ export default function ChargeQueue({ bare = false }) {
                     <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Completed {fmt(j.actual_completion)}</div>
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <div className="font-mono" style={{ fontSize: 18, fontWeight: 700 }}>${j.price.toFixed(2)}</div>
+                    <div className="font-mono" style={{ fontSize: 18, fontWeight: 700 }}>${chargeDue(j).toFixed(2)}</div>
+                    {Number(j.late_fee) > 0 && (
+                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                        {`Includes $${Number(j.late_fee).toFixed(2)} late fee`}
+                      </div>
+                    )}
                     <div className="muted" style={{ fontSize: 12, marginTop: 4, textTransform: "uppercase" }}>
                       {j.card_brand} •••• {j.card_last4}
                     </div>
