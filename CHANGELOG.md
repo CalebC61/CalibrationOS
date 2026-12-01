@@ -15,6 +15,24 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Preview — combined public landing page (2026-12-01)
+A second draft of `/` only, on top of the unslop landing preview. Copy is
+unchanged. Pricing, services, contact, signup, the shop portal, and the owner
+app are unchanged. The home page keeps the Oswald capitals, the squared shadcn
+button, card, separator, and accordion, and the three motion moments. Muted
+copy on this route uses `#B4B8C2`. The offer and the reviews are hairline rows.
+Scheduled and Ready are words with an 8px status dot. No API, billing, or env
+change.
+
+### Preview — public landing page only (2026-12-01)
+Draft look for `/` only. Not a launch change. Shared marketing pages
+(pricing, services, contact, signup) keep the previous styles. Copy is
+unchanged. The home route uses the existing shadcn button, card, separator,
+and accordion. `motion@12.23.24` was added because the scroll and hover
+pieces import `motion/react`. `framer-motion` was already a direct dependency
+and was not imported under `frontend/src`; the pin moves from 11.18.0 to
+12.43.0 so that one copy satisfies `motion`. No API, billing, or env change.
+
 ### Changed — public header (2026-11-19)
 The public header is Home, Pricing, Service area, Contact, Shop login, and
 Create account. Services, About, and FAQ stay at `/services`, `/about`, and

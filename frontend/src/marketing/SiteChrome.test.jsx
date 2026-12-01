@@ -8,6 +8,41 @@ jest.mock("../lib/api", () => ({
   getStoredAuth: () => ({ role: "owner", name: "Caleb" }),
 }));
 
+jest.mock("motion/react", () => {
+  const React = require("react");
+  const drop = new Set([
+    "initial", "animate", "exit", "transition", "variants", "whileHover",
+    "whileTap", "onAnimationComplete", "layout",
+  ]);
+  const strip = (props) => {
+    const next = {};
+    Object.entries(props).forEach(([key, value]) => {
+      if (drop.has(key)) return;
+      if (key === "style" && value && typeof value === "object") {
+        const style = { ...value };
+        delete style.x;
+        delete style.y;
+        next.style = style;
+        return;
+      }
+      next[key] = value;
+    });
+    return next;
+  };
+  const tag = React.forwardRef(({ children, ...props }, ref) => (
+    React.createElement("div", { ...strip(props), ref }, children)
+  ));
+  const value = { set() {}, get: () => 0 };
+  return {
+    motion: new Proxy({}, { get: () => tag }),
+    MotionConfig: ({ children }) => children,
+    useInView: () => true,
+    useReducedMotion: () => true,
+    useMotionValue: () => value,
+    useSpring: () => value,
+  };
+});
+
 jest.mock("axios", () => {
   const instance = { get: jest.fn(), post: jest.fn(), interceptors: { request: { use: jest.fn() } } };
   return {
