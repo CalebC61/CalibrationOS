@@ -9,8 +9,10 @@ from windows import (
     NEW_STOP,
     other_stop_payload,
     other_stop_times,
+    pad_afternoon_minutes,
     plan_is_stale,
     planning_stops,
+    route_fingerprint,
     sequence_assignments,
     sequence_stops,
     window_offers,
@@ -253,3 +255,56 @@ def test_morning_refresh_runs_once():
     assert plan_is_stale([job], day=DAY, now=morning, fingerprint="changed") is True
     exact = {"id": "pin", "status": "booked", "scheduled_start": at(9).isoformat()}
     assert plan_is_stale([exact], day=DAY, now=morning, fingerprint="whatever") is False
+
+
+def test_fingerprint_is_a_hash_without_the_stop():
+    job = {
+        "id": "shop-1-job",
+        "status": "booked",
+        "job_lat": 33.11111,
+        "job_lng": -111.22222,
+        "duration_minutes": 20,
+        "arrival_window_start": at(8).isoformat(),
+        "arrival_window_end": at(12).isoformat(),
+        "scheduled_start": at(8).isoformat(),
+    }
+    digest = route_fingerprint([job])
+    assert len(digest) == 64
+    assert digest == digest.lower()
+    int(digest, 16)
+    assert "shop-1-job" not in digest
+    assert "33.11111" not in digest
+    assert route_fingerprint([job]) == digest
+
+
+def test_afternoon_legs_are_padded_without_a_new_lookup():
+    morning = at(13, 59)
+    afternoon = at(14, 0)
+    assert pad_afternoon_minutes(20, morning) == 20
+    assert pad_afternoon_minutes(20, afternoon) == 23
+    assert pad_afternoon_minutes(0, afternoon) == 0
+
+
+def test_more_than_ten_stops_still_orders_the_day():
+    stops = []
+    for index in range(11):
+        stops.append({
+            "id": f"s{index}",
+            "point": (33.30 + index * 0.01, -111.80),
+            "duration": 15,
+            "earliest": at(8),
+            "latest": at(17),
+            "flexible": True,
+        })
+
+    def drive(origin, dest, when=None):
+        return 5
+
+    plan = sequence_stops(
+        stops, origin=HOME, drive=drive, depart_at=at(6), buffer=10, end_at=HOME,
+    )
+    assert plan is not None
+    assert len(plan["order"]) == 11
+    assert set(plan["order"]) == {stop["id"] for stop in stops}
+    for stop_id, eta in plan["arrivals"].items():
+        assert at(8) <= eta <= at(17)

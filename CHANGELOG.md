@@ -15,6 +15,30 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Fixed — window booking review (2026-12-01)
+The route fingerprint stored on a job is now a sha256 digest. Shop portal
+responses (`/portal/day-map`, `/portal/jobs`, `/portal/jobs/{id}`) leave that
+digest and `route_plan_at` off the wire, so one shop cannot read another
+shop's job id or coordinates from the day plan.
+
+Booking a window takes a lock for that technician and Phoenix day, then
+checks, inserts, and resequences. If the new job has no feasible arrival
+after that, it is removed and the shop gets a 409. A day the solver cannot
+order is logged, emailed as an error alert, and not stamped, so the next
+read tries again. A startup loop replans today from 5:00 AM and tomorrow
+from 5:00 PM Phoenix, using the same lock.
+
+Afternoon legs still use the morning drive-time cache. A leg that leaves at
+or after 2:00 PM is padded 15%. That does not add a Maps call. Shop and
+owner mail for a window job names the window; shop mail also says "around"
+the guessed arrival. `SHOP_EMAILS_ENABLED` is unchanged.
+
+An edit counts as a new time only when the clock the client sent is not the
+one it loaded. Echoing the loaded start keeps the window. An edit that keeps
+the window is rechecked with that job's own duration. Portal availability
+still returns the old exact `slots` list next to `windows`, so a cached
+booking screen from before this change can still offer times.
+
 ### Fixed — field app stays up when the signal drops (2026-12-01)
 A failed fetch used to hit the global error boundary and replace the screen
 with "Something went wrong." Polls and page loads now catch that, keep the

@@ -3,6 +3,8 @@
 Drive times are injected. No live Mongo and no Google call.
 """
 import asyncio
+import json
+import logging
 import os
 import sys
 from datetime import datetime, time, timedelta, timezone
@@ -89,6 +91,9 @@ class _Store:
     async def count_documents(self, query):
         return len([doc for doc in self.docs if _match(doc, query)])
 
+    async def delete_one(self, query):
+        self.docs = [doc for doc in self.docs if not _match(doc, query)]
+
 
 class _DB:
     def __init__(self):
@@ -100,6 +105,7 @@ class _DB:
         self.new_booking_alerts = _Store()
         self.email_outbox = _Store()
         self.owner_action_tokens = _Store()
+        self.documents = _Store()
 
 
 def _db():
@@ -194,13 +200,13 @@ def test_portal_offers_reachable_windows_and_hides_the_rest(monkeypatch):
             })
             assert near.status_code == 200, near.text
             body = near.json()
-            assert body["slots"] == []
+            assert len(body["slots"]) > 3
+            assert all(row.get("start") for row in body["slots"])
             ids = [row["id"] for row in body["windows"]]
             assert ids == ["08-12", "10-14", "13-17"]
             for row in body["windows"]:
                 eta = datetime.fromisoformat(row["estimated_arrival"])
                 assert datetime.fromisoformat(row["start"]) <= eta <= datetime.fromisoformat(row["end"])
-            near_calls = len(calls)
             far = await client.post("/api/portal/availability", headers=_portal(), json={
                 "job_address": "Surprise, AZ", "date": DAY.isoformat(),
             })
@@ -215,11 +221,8 @@ def test_portal_offers_reachable_windows_and_hides_the_rest(monkeypatch):
             assert owner.status_code == 200, owner.text
             assert len(owner.json()["slots"]) > 3
             assert "windows" not in owner.json()
-            return near_calls
 
-    near_calls = asyncio.run(run())
-    # One cached pair each way. Not the old 15-minute grid.
-    assert near_calls <= 8
+    asyncio.run(run())
 
 
 def test_booking_a_window_stores_it_and_keeps_the_eta_inside(monkeypatch):
@@ -364,5 +367,330 @@ def test_moving_a_window_job_too_far_is_refused_and_the_window_stays(monkeypatch
             moved = next(job for job in db.jobs.docs if job["id"] == job_id)
             assert moved["arrival_window_id"] == "08-12"
             assert _inside(datetime.fromisoformat(moved["estimated_arrival"]), 8, 12)
+
+    asyncio.run(run())
+
+
+SHOP1 = (33.111111, -111.222222)
+JUST_BEFORE = datetime(2026, 11, 18, 19, 59, tzinfo=timezone.utc)  # 12:59 PM Phoenix
+
+
+def _window_body(window_id, hour, address="Mesa, AZ"):
+    start, _end = zone_window(DAY, time(hour, 0), time(17, 0))
+    return {**PAYLOAD, "job_address": address, "scheduled_start": start.isoformat(), "arrival_window_id": window_id}
+
+
+def test_another_shops_job_does_not_appear_in_portal_responses(monkeypatch):
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+
+    async def geo(address):
+        text = address.lower()
+        if "surprise" in text:
+            point = FAR
+        elif "shop-one" in text:
+            point = SHOP1
+        else:
+            point = NEAR
+        return {"lat": point[0], "lng": point[1], "formatted_address": address, "in_metro": True, "source": "google"}
+
+    monkeypatch.setattr(server, "geocode_address", geo)
+    monkeypatch.setattr(server, "geocode_for_regeocode", geo)
+
+    async def run():
+        async with _client() as client:
+            secret = await client.post("/api/portal/book", headers=_portal(), json=_window_body("08-12", 8, "shop-one Mesa"))
+            assert secret.status_code == 200, secret.text
+            own = await client.post("/api/portal/book", headers=_portal("su-2"), json=_window_body("10-14", 10, "Mesa east, AZ"))
+            assert own.status_code == 200, own.text
+            secret_id = secret.json()["job_id"]
+            own_id = own.json()["job_id"]
+            responses = [
+                await client.get(f"/api/portal/day-map?date_str={DAY.isoformat()}", headers=_portal("su-2")),
+                await client.get("/api/portal/jobs", headers=_portal("su-2")),
+                await client.get(f"/api/portal/jobs/{own_id}", headers=_portal("su-2")),
+            ]
+            for response in responses:
+                assert response.status_code == 200, response.text
+                text = json.dumps(response.json())
+                assert secret_id not in text
+                assert "33.111111" not in text
+                assert "-111.222222" not in text
+                assert "route_fingerprint" not in text
+                assert "route_plan_at" not in text
+            stored = next(job for job in db.jobs.docs if job["id"] == own_id)
+            digest = stored["route_fingerprint"]
+            assert len(digest) == 64
+            assert secret_id not in digest
+            assert "33.11111" not in digest
+
+    asyncio.run(run())
+
+
+def test_concurrent_bookings_leave_one_job_in_a_full_window(monkeypatch):
+    db = _db()
+    db.technicians.docs[0]["job_duration_minutes"] = 240
+    _install(monkeypatch, db, NOW, [])
+
+    async def run():
+        async with _client() as client:
+            async def book(address):
+                return await client.post(
+                    "/api/portal/book", headers=_portal(), json=_window_body("08-12", 8, address),
+                )
+
+            results = await asyncio.gather(
+                book("Mesa, AZ"), book("Mesa east, AZ"), book("Mesa west, AZ"),
+            )
+            codes = [response.status_code for response in results]
+            assert codes.count(200) == 1, [response.text for response in results]
+            assert all(code in (200, 400, 409) for code in codes)
+            live = [job for job in db.jobs.docs if job.get("status") not in ("cancelled", "declined")]
+            assert len(live) == 1
+            assert _inside(datetime.fromisoformat(live[0]["estimated_arrival"]), 8, 12)
+
+    asyncio.run(run())
+
+
+def test_a_window_that_fails_the_replan_is_removed(monkeypatch, caplog):
+    db = _db()
+    sent = []
+
+    async def quiet(*args, **kwargs):
+        sent.append(kwargs)
+        return {"delivered": False}
+
+    _install(monkeypatch, db, NOW, [])
+    monkeypatch.setattr(server, "send_email", quiet)
+
+    async def fail(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(server, "_resequence_group", fail)
+
+    async def run():
+        async with _client() as client:
+            booked = await client.post("/api/portal/book", headers=_portal(), json=_window_body("08-12", 8))
+            assert booked.status_code == 409, booked.text
+            assert db.jobs.docs == []
+            assert db.new_booking_alerts.docs == []
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert any("did not fit" in record.message for record in caplog.records)
+    assert sent == []
+
+
+def test_an_unsolved_day_is_logged_and_not_stamped(monkeypatch, caplog):
+    from error_alerts import reset_alerts
+    reset_alerts()
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+    monkeypatch.setenv("ALERT_EMAIL", "alerts@example.com")
+    alerts = []
+    monkeypatch.setattr(server, "schedule_error_alert", lambda payload: alerts.append(payload))
+    monkeypatch.setattr(server, "sequence_stops", lambda *args, **kwargs: None)
+    start, end = zone_window(DAY, time(8, 0), time(12, 0))
+    db.jobs.docs.append({
+        "id": "flex-1", "technician_id": "caleb", "shop_id": "shop-1", "status": "booked",
+        "scheduled_start": start.isoformat(),
+        "scheduled_end": (start + timedelta(minutes=20)).isoformat(),
+        "duration_minutes": 20, "job_lat": NEAR[0], "job_lng": NEAR[1],
+        "arrival_window_id": "08-12", "arrival_window_label": "8:00–12:00",
+        "arrival_window_start": start.isoformat(), "arrival_window_end": end.isoformat(),
+        "estimated_arrival": start.isoformat(),
+    })
+
+    async def run():
+        jobs = await server._load_day_jobs(DAY)
+        await server._resequence_day(DAY, jobs, NOW)
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    stored = db.jobs.docs[0]
+    assert "route_plan_at" not in stored
+    assert "route_fingerprint" not in stored
+    assert alerts and alerts[0]
+    blob = json.dumps(alerts[0])
+    assert "no order" in blob
+    assert "flex-1" not in blob
+    assert "33.42" not in blob
+    assert any("no order" in record.message for record in caplog.records)
+
+
+def test_five_pm_replans_tomorrow_and_four_fifty_nine_does_not(monkeypatch):
+    from windows import route_fingerprint
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+    start, end = zone_window(DAY, time(8, 0), time(12, 0))
+    job = {
+        "id": "tomorrow-1", "technician_id": "caleb", "shop_id": "shop-1", "status": "booked",
+        "scheduled_start": start.isoformat(),
+        "scheduled_end": (start + timedelta(minutes=20)).isoformat(),
+        "duration_minutes": 20, "job_lat": NEAR[0], "job_lng": NEAR[1],
+        "arrival_window_id": "08-12", "arrival_window_label": "8:00–12:00",
+        "arrival_window_start": start.isoformat(), "arrival_window_end": end.isoformat(),
+        "estimated_arrival": start.isoformat(),
+    }
+    job["route_fingerprint"] = route_fingerprint([job])
+    stamped = datetime(2026, 11, 17, 19, 0, tzinfo=timezone.utc).isoformat()
+    job["route_plan_at"] = stamped
+    db.jobs.docs.append(job)
+    before = datetime(2026, 11, 17, 23, 59, tzinfo=timezone.utc)
+    evening = datetime(2026, 11, 18, 0, 0, tzinfo=timezone.utc)
+
+    async def run():
+        await server.run_scheduled_replans(before)
+        assert db.jobs.docs[0]["route_plan_at"] == stamped
+        await server.run_scheduled_replans(evening)
+
+    asyncio.run(run())
+    stored = db.jobs.docs[0]
+    assert stored["route_plan_at"] != stamped
+    assert _inside(datetime.fromisoformat(stored["estimated_arrival"]), 8, 12)
+
+
+def test_same_day_books_just_before_the_one_oclock_cutoff(monkeypatch):
+    db = _db()
+    _install(monkeypatch, db, JUST_BEFORE, [])
+    day = JUST_BEFORE.astimezone(server.BUSINESS_TZ).date()
+    start, _end = zone_window(day, time(13, 0), time(17, 0))
+
+    async def run():
+        async with _client() as client:
+            booked = await client.post("/api/portal/book", headers=_portal(), json={
+                **PAYLOAD,
+                "scheduled_start": start.isoformat(),
+                "arrival_window_id": "13-17",
+            })
+            assert booked.status_code == 200, booked.text
+            assert booked.json()["arrival_window_id"] == "13-17"
+            assert _inside(datetime.fromisoformat(booked.json()["estimated_arrival"]), 13, 17, day=day)
+
+    asyncio.run(run())
+
+
+def test_owner_reschedule_clears_the_window(monkeypatch):
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+    new_start, _end = zone_window(DAY, time(15, 0), time(17, 0))
+
+    async def run():
+        async with _client() as client:
+            booked = await client.post("/api/portal/book", headers=_portal(), json=_window_body("08-12", 8))
+            assert booked.status_code == 200, booked.text
+            job_id = booked.json()["job_id"]
+            moved = await client.post(f"/api/jobs/{job_id}/reschedule", headers=_office(), json={
+                "scheduled_start": new_start.isoformat(),
+                "reason": "shop asked for 3",
+            })
+            assert moved.status_code == 200, moved.text
+            body = moved.json()
+            assert not body.get("arrival_window_id")
+            assert datetime.fromisoformat(body["scheduled_start"]) == new_start
+
+    asyncio.run(run())
+
+
+def test_echoing_the_loaded_time_keeps_the_window(monkeypatch):
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+    new_start, _end = zone_window(DAY, time(16, 0), time(17, 0))
+
+    async def run():
+        async with _client() as client:
+            booked = await client.post("/api/portal/book", headers=_portal(), json=_window_body("08-12", 8))
+            assert booked.status_code == 200, booked.text
+            job_id = booked.json()["job_id"]
+            stored = next(job for job in db.jobs.docs if job["id"] == job_id)
+            echoed = await client.patch(f"/api/jobs/{job_id}", headers=_office(), json={
+                "scheduled_start": stored["scheduled_start"],
+                "job_address": "Mesa east, AZ",
+            })
+            assert echoed.status_code == 200, echoed.text
+            assert echoed.json()["arrival_window_id"] == "08-12"
+            changed = await client.patch(f"/api/jobs/{job_id}", headers=_office(), json={
+                "scheduled_start": new_start.isoformat(),
+            })
+            assert changed.status_code == 200, changed.text
+            assert not changed.json().get("arrival_window_id")
+
+    asyncio.run(run())
+
+
+def test_an_edit_recheck_uses_the_jobs_own_duration(monkeypatch):
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+
+    async def geo(address):
+        text = address.lower()
+        point = (33.43, -111.84) if "east" in text else NEAR
+        if "surprise" in text:
+            point = FAR
+        return {"lat": point[0], "lng": point[1], "formatted_address": address, "in_metro": True, "source": "google"}
+
+    monkeypatch.setattr(server, "geocode_address", geo)
+    monkeypatch.setattr(server, "geocode_for_regeocode", geo)
+    pin, _end = zone_window(DAY, time(11, 30), time(17, 0))
+    db.jobs.docs.append({
+        "id": "pin-late", "technician_id": "caleb", "shop_id": "shop-2", "status": "booked",
+        "scheduled_start": pin.isoformat(),
+        "scheduled_end": (pin + timedelta(minutes=20)).isoformat(),
+        "duration_minutes": 20, "job_lat": NEAR[0], "job_lng": NEAR[1],
+        "job_address": "Pinned late",
+    })
+
+    async def run():
+        async with _client() as client:
+            booked = await client.post("/api/portal/book", headers=_portal(), json=_window_body("08-12", 8))
+            assert booked.status_code == 200, booked.text
+            job_id = booked.json()["job_id"]
+            stored = next(job for job in db.jobs.docs if job["id"] == job_id)
+            stored["duration_minutes"] = 200
+            refused = await client.patch(f"/api/jobs/{job_id}", headers=_office(), json={
+                "job_address": "Mesa east, AZ",
+            })
+            assert refused.status_code == 400, refused.text
+            kept = next(job for job in db.jobs.docs if job["id"] == job_id)
+            assert kept["arrival_window_id"] == "08-12"
+            assert kept["job_address"] != "Mesa east, AZ"
+
+    asyncio.run(run())
+
+
+def test_a_legacy_job_without_a_window_stays_exact(monkeypatch):
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+    start, _end = zone_window(DAY, time(9, 0), time(17, 0))
+    db.jobs.docs.append({
+        "id": "legacy-1", "shop_id": "shop-1", "shop_name": "Preferred Glass",
+        "technician_id": "caleb", "status": "booked", "zone": "east",
+        "scheduled_start": start.isoformat(),
+        "scheduled_end": (start + timedelta(minutes=45)).isoformat(),
+        "job_lat": NEAR[0], "job_lng": NEAR[1], "job_address": "Old stop",
+        "customer_last_name": "Old",
+    })
+
+    async def run():
+        async with _client() as client:
+            listed = await client.get(f"/api/jobs?date_str={DAY.isoformat()}", headers=_office())
+            assert listed.status_code == 200, listed.text
+            row = next(job for job in listed.json() if job["id"] == "legacy-1")
+            assert not row.get("arrival_window_id")
+            own_map = await client.get(f"/api/portal/day-map?date_str={DAY.isoformat()}", headers=_portal())
+            assert own_map.status_code == 200, own_map.text
+            own = next(job for job in own_map.json()["own"] if job["id"] == "legacy-1")
+            assert not own.get("arrival_window_id")
+            assert "route_fingerprint" not in own
+            other_map = await client.get(
+                f"/api/portal/day-map?date_str={DAY.isoformat()}", headers=_portal("su-2"),
+            )
+            stop = other_map.json()["others"][0]
+            assert set(stop) == {"route_order", "arrival_start", "arrival_end"}
+            assert "legacy-1" not in json.dumps(stop)
+            edited = await client.patch("/api/jobs/legacy-1", headers=_office(), json={"notes": "gate code"})
+            assert edited.status_code == 200, edited.text
+            assert not edited.json().get("arrival_window_id")
+            assert edited.json().get("notes") == "gate code"
 
     asyncio.run(run())

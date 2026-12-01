@@ -13,10 +13,18 @@ cost of running VROOM anyway.
 No database, no HTTP, no Google calls. Drive minutes come from a callable the
 caller fills from the existing cache.
 """
+import hashlib
+import math
 from datetime import date, datetime, time, timedelta, timezone
 
-from business_time import zone_window
+from business_time import BUSINESS_TZ, zone_window
 from scheduling import block_minutes, drive_minutes
+
+# A 6:00 AM leg is shorter than the same road after 2:00 PM. The pair cache is
+# filled once, at the day's departure. A second departure would spend the Maps
+# budget, so a leg that leaves at or after 2:00 PM is 15% longer instead.
+AFTERNOON_PAD = 1.15
+AFTERNOON_FROM = time(14, 0)
 
 # Latest arrival, inclusive. A stop may finish after the window closes.
 WINDOWS = (
@@ -407,9 +415,22 @@ def window_offers(
     return offers
 
 
-def route_fingerprint(jobs: list) -> str:
-    """Identity of the jobs the current order was built for. Not a secret.
+def pad_afternoon_minutes(minutes: int, when: datetime) -> int:
+    """Lengthen a morning-cached leg when the technician leaves at or after 2:00 PM.
 
+    `minutes` is the cached morning lookup. Nothing here calls Maps.
+    """
+    moment = _aware(when).astimezone(BUSINESS_TZ)
+    if moment.time() < AFTERNOON_FROM:
+        return int(minutes)
+    return int(math.ceil(int(minutes) * AFTERNOON_PAD))
+
+
+def route_fingerprint(jobs: list) -> str:
+    """sha256 of the jobs this order was built for.
+
+    The raw parts include every stop's id and coordinates. Only the hex digest
+    is stored or compared, so a shop response cannot carry another shop's stop.
     Uses the stored window or exact clock, not the departure clamp, so a later
     minute on the same day does not look like a new route.
     """
@@ -433,7 +454,7 @@ def route_fingerprint(jobs: list) -> str:
             str(job.get("status") or ""),
         )))
     parts.sort()
-    return "\n".join(parts)
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
 def plan_is_stale(jobs: list, *, day: date, now: datetime, fingerprint: str) -> bool:
