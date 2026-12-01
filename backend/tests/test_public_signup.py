@@ -161,6 +161,8 @@ def test_signup_creates_the_shop_user_agreement_and_jwt(monkeypatch):
     shop = db.shops.docs[0]
     user = db.shop_users.docs[0]
     assert shop["signup_source"] == "self_serve"
+    assert shop["pricing_tier"] == "standard"
+    assert shop["wholesale_schedule"] == "standard"
     assert shop["requires_billing_setup"] is True
     assert shop["status"] == "active"
     assert shop["address"] == ROUGH_PIN["formatted_address"]
@@ -175,6 +177,41 @@ def test_signup_creates_the_shop_user_agreement_and_jwt(monkeypatch):
     assert emails and emails[0]["kind"] == "shop_request"
     assert "Gilbert" in emails[0]["html"]
     assert "/requests" in emails[0]["html"]
+
+
+def test_self_serve_known_shop_name_stays_on_standard_and_does_not_match_xero(monkeypatch):
+    from xero_invoice import contact_search_name, rate_schedule_name
+
+    db, _emails = _install(monkeypatch)
+    db.shops.docs.append({
+        "id": "real-preferred",
+        "name": "Preferred Auto Glass",
+        "contact_email": "office@preferred.example",
+    })
+
+    async def run():
+        async with _client() as client:
+            return await client.post("/api/public/shops", json=_body(
+                shop_name="Preferred Auto Glass",
+                email="stranger@example.com",
+                contact_name="Pat Stranger",
+                second_location=True,
+            ))
+
+    response = asyncio.run(run())
+    assert response.status_code == 200, response.text
+    shop = next(doc for doc in db.shops.docs if doc.get("signup_source") == "self_serve")
+    assert shop["name"] == "Preferred Auto Glass"
+    assert shop["wholesale_schedule"] == "standard"
+    assert shop["pricing_tier"] == "standard"
+    assert shop["second_location"] is True
+    assert rate_schedule_name(shop) == "standard"
+    assert contact_search_name(shop) is None
+    assert server.shop_price_for(shop, "dynamic") == 125
+    assert server.shop_price_for(shop, "triple") == 185
+    real = next(doc for doc in db.shops.docs if doc["id"] == "real-preferred")
+    assert rate_schedule_name(real) == "preferred"
+    assert contact_search_name(real) == "Preferred Auto Glass"
 
 
 def test_duplicate_email_returns_409_and_points_at_login(monkeypatch):
