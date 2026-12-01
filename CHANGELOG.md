@@ -24,8 +24,10 @@ shop's job id or coordinates from the day plan.
 Booking a window takes a lock for that technician and Phoenix day, then
 checks, inserts, and resequences. If the new job has no feasible arrival
 after that, it is removed and the shop gets a 409. A day the solver cannot
-order is logged, emailed as an error alert, and not stamped, so the next
-read tries again. A startup loop replans today from 5:00 AM and tomorrow
+order is logged, emailed as an error alert, and not stamped, so a later
+read tries again. The same unchanged day does not log again for 15 minutes.
+A booked exact time that has already passed stays a pin and can be reached
+any time in the next 12 hours, so it does not hide the rest of the day's windows. A startup loop replans today from 5:00 AM and tomorrow
 from 5:00 PM Phoenix, using the same lock.
 
 Afternoon legs still use the morning drive-time cache. A leg that leaves at

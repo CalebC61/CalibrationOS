@@ -484,6 +484,7 @@ def test_a_window_that_fails_the_replan_is_removed(monkeypatch, caplog):
 def test_an_unsolved_day_is_logged_and_not_stamped(monkeypatch, caplog):
     from error_alerts import reset_alerts
     reset_alerts()
+    server._unsolved_recent.clear()
     db = _db()
     _install(monkeypatch, db, NOW, [])
     monkeypatch.setenv("ALERT_EMAIL", "alerts@example.com")
@@ -516,6 +517,43 @@ def test_an_unsolved_day_is_logged_and_not_stamped(monkeypatch, caplog):
     assert "flex-1" not in blob
     assert "33.42" not in blob
     assert any("no order" in record.message for record in caplog.records)
+    caplog.clear()
+
+    async def again():
+        jobs = await server._load_day_jobs(DAY)
+        await server._resequence_day(DAY, jobs, NOW + timedelta(minutes=1))
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(again())
+    assert not any("no order" in record.message for record in caplog.records)
+    assert len(alerts) == 1
+
+
+def test_a_late_exact_job_still_leaves_the_afternoon_windows(monkeypatch):
+    db = _db()
+    _install(monkeypatch, db, NOW, [])
+    day = NOW.astimezone(server.BUSINESS_TZ).date()
+    nine, _end = zone_window(day, time(9, 0), time(17, 0))
+    db.jobs.docs.append({
+        "id": "exact-late", "technician_id": "caleb", "status": "booked", "shop_id": "shop-2",
+        "scheduled_start": nine.isoformat(),
+        "scheduled_end": (nine + timedelta(minutes=20)).isoformat(),
+        "duration_minutes": 20, "job_lat": NEAR[0], "job_lng": NEAR[1],
+    })
+
+    async def run():
+        async with _client() as client:
+            offered = await client.post("/api/portal/availability", headers=_portal(), json={
+                "job_address": "Mesa, AZ", "date": day.isoformat(),
+            })
+            assert offered.status_code == 200, offered.text
+            ids = [row["id"] for row in offered.json()["windows"]]
+            assert "10-14" in ids
+            assert "13-17" in ids
+            pinned = next(job for job in db.jobs.docs if job["id"] == "exact-late")
+            assert pinned["scheduled_start"] == nine.isoformat()
+
+    asyncio.run(run())
 
 
 def test_five_pm_replans_tomorrow_and_four_fifty_nine_does_not(monkeypatch):

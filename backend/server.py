@@ -2865,11 +2865,36 @@ async def _day_lock(tech_id, day: date) -> asyncio.Lock:
         return lock
 
 
+_UNSOLVED_RETRY = timedelta(minutes=15)
+_unsolved_recent: dict[tuple[str, str, str], datetime] = {}
+
+
+def _unsolved_is_quiet(tech_id, day: date, fingerprint: str, now: datetime) -> bool:
+    """True when this same day already failed less than 15 minutes ago."""
+    last = _unsolved_recent.get((str(tech_id or ""), day.isoformat(), fingerprint))
+    if last is None:
+        return False
+    current = _clock_instant(now)
+    return current is not None and current - last < _UNSOLVED_RETRY
+
+
+def _remember_unsolved(tech_id, day: date, fingerprint: str, now: datetime) -> None:
+    current = _clock_instant(now)
+    if current is None:
+        return
+    cutoff = current - _UNSOLVED_RETRY
+    for key, seen in list(_unsolved_recent.items()):
+        if seen < cutoff:
+            _unsolved_recent.pop(key, None)
+    _unsolved_recent[(str(tech_id or ""), day.isoformat(), fingerprint)] = current
+
+
 def _note_unsolved_route(tech_id, day: date, stops: int) -> None:
-    """The day could not be ordered. Leave the old stamp so the next read retries.
+    """The day could not be ordered. Leave the old stamp so a later read retries.
 
     The note names the technician, the date, and how many stops. It does not
-    include a job id or a coordinate.
+    include a job id or a coordinate. The caller skips this when the same
+    fingerprint already failed within 15 minutes.
     """
     logger.warning("[ROUTE] no order for technician %s on %s (%s stops)", tech_id, day.isoformat(), stops)
     schedule_error_alert(prepare_server_alert(
@@ -2925,6 +2950,8 @@ async def _resequence_group(day: date, tech_id, group: list, now: datetime) -> b
     fingerprint = route_fingerprint(group)
     if not plan_is_stale(group, day=day, now=now, fingerprint=fingerprint):
         return True
+    if _unsolved_is_quiet(tech_id, day, fingerprint, now):
+        return False
     points = _point_list(origin, home, *[stop["point"] for stop in solver])
     drive = await _cached_pair_drive(tech, day, points, depart, now)
     plan = sequence_stops(
@@ -2932,6 +2959,7 @@ async def _resequence_group(day: date, tech_id, group: list, now: datetime) -> b
         buffer=schedule["buffer_minutes"], end_at=home,
     )
     if plan is None:
+        _remember_unsolved(tech_id, day, fingerprint, now)
         _note_unsolved_route(tech_id, day, len(solver))
         return False
     stamp = iso(now)

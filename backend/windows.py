@@ -127,8 +127,9 @@ def planning_stops(jobs: list, depart_at: datetime) -> tuple[list, list]:
     """Stops the solver may order, and jobs already behind the departure.
 
     Done work and a window that has already closed stay in the prefix. An
-    exact time that has slipped is still work to do, so it starts at
-    `depart_at` inside the solver and its stored clock is not rewritten.
+    exact time that has slipped is still a pin: the stored clock is not
+    rewritten. Its feasible range runs from departure to 12 hours later, so
+    a drive can still reach it and the rest of the day stays solvable.
     """
     depart_at = _aware(depart_at)
     solver = []
@@ -146,7 +147,7 @@ def planning_stops(jobs: list, depart_at: datetime) -> tuple[list, list]:
             prefix.append(job)
             continue
         if not stop["flexible"] and stop["latest"] < depart_at:
-            stop = {**stop, "earliest": depart_at, "latest": depart_at}
+            stop = {**stop, "earliest": depart_at, "latest": depart_at + timedelta(hours=12)}
         elif stop["flexible"] and stop["earliest"] < depart_at:
             stop = {**stop, "earliest": depart_at}
         if stop["earliest"] > stop["latest"]:
