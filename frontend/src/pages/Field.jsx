@@ -1,10 +1,13 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, formatTime, getStoredAuth, setStoredAuth, phoenixTodayStr, isPhoenixToday, isOnDayBoard, jobStatusLabel } from "../lib/api";
+import { getConnectivity, noteFetchError, noteFetchSuccess, subscribeConnectivity } from "../lib/connectivity";
+import { nextPollDelay } from "../lib/pollDelay";
 import { fresherJob, jobLooksPaid, mergeJobList } from "../lib/jobState";
 import { useRefreshOnShow } from "../lib/refreshOnShow";
 import JobEditModal from "../components/JobEditModal";
 import WarrantyBadge from "../components/WarrantyBadge";
+import OfflineBanner from "../components/OfflineBanner";
 
 const CAL_TYPES = [
   ["static", "Static"],
@@ -39,13 +42,19 @@ export default function Field() {
   const [docName, setDocName] = useState("");
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
+  const [authExpired, setAuthExpired] = useState(false);
+  const [link, setLink] = useState(getConnectivity);
+  useEffect(() => subscribeConnectivity(setLink), []);
 
   const loadGen = useRef(0);
   const load = useCallback(async () => {
     const gen = ++loadGen.current;
+    let expired = false;
     try {
       const j = await api.get(`/jobs?date_str=${phoenixTodayStr()}`);
-      if (gen !== loadGen.current) return;
+      if (gen !== loadGen.current) return true;
+      noteFetchSuccess(j);
+      setAuthExpired(false);
       const visible = (j.data || []).filter(isOnDayBoard);
       const pin = fieldJobFromSearch();
       setJobs(current => {
@@ -54,9 +63,48 @@ export default function Field() {
         const kept = (current || []).find(item => item.id === pin);
         return kept ? [...merged, kept] : merged;
       });
-    } finally { setLoading(false); }
+      return true;
+    } catch (error) {
+      if (gen !== loadGen.current) return false;
+      noteFetchError(error);
+      if (error?.response?.status === 401) {
+        expired = true;
+        setAuthExpired(true);
+        return "auth";
+      }
+      return false;
+    } finally {
+      if (gen === loadGen.current && !expired) setLoading(false);
+    }
   }, []);
-  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    let timer = null;
+    let failures = 0;
+    let lastOk = true;
+    const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(tick, nextPollDelay({ ok: lastOk, failures, hidden: hidden() }));
+    };
+    async function tick() {
+      const result = await load();
+      if (cancelled || result === "auth") return;
+      lastOk = result === true;
+      failures = lastOk ? 0 : failures + 1;
+      arm();
+    }
+    function onVisibility() {
+      if (!cancelled) arm();
+    }
+    tick();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [load]);
   useRefreshOnShow(load);
 
   const openedPin = useRef("");
@@ -74,7 +122,7 @@ export default function Field() {
       openedPin.current = pin;
       setJobs(current => current.some(item => item.id === data.id) ? current : [...current, data]);
       setActive(data.id);
-    }).catch(() => {});
+    }).catch((error) => noteFetchError(error));
     return () => { cancel = true; };
   }, [jobs]);
 
@@ -89,6 +137,8 @@ export default function Field() {
   const [uploadedDoc, setUploadedDoc] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [tripReason, setTripReason] = useState("bad_install");
+  const [confirmTrip, setConfirmTrip] = useState(false);
+  const [tripBusy, setTripBusy] = useState(false);
   const [calType, setCalType] = useState("");
   const [popChoice, setPopChoice] = useState("");
   const [popAmount, setPopAmount] = useState("");
@@ -98,6 +148,9 @@ export default function Field() {
 
   useEffect(() => {
     if (!active) return undefined;
+    setResult("pass");
+    setNotes("");
+    setConfirmTrip(false);
     const current = jobsRef.current.find(item => item.id === active);
     setCalType(current?.calibration_type || "");
     setPopChoice("");
@@ -108,7 +161,7 @@ export default function Field() {
       if (cancel) return;
       const pdf = [...(data || [])].reverse().find(isPdfDoc);
       if (pdf) setUploadedDoc(pdf);
-    }).catch(() => {});
+    }).catch((error) => noteFetchError(error));
     return () => { cancel = true; };
   }, [active]);
 
@@ -232,7 +285,7 @@ export default function Field() {
               </div>
               <div style={{ marginTop: 14 }}>
                 <div className="label">Notes (optional)</div>
-                <textarea className="input" rows={3} value={notes} onChange={e => setNotes(e.target.value)} />
+                <textarea className="input" rows={3} value={notes} onChange={e => setNotes(e.target.value)} data-testid="field-notes" />
               </div>
               <div style={{ marginTop: 14 }}>
                 <div className="label">Calibration type *</div>
@@ -296,18 +349,42 @@ export default function Field() {
                 <option value="bad_install">Bad install</option>
                 <option value="customer_vehicle">Customer or vehicle</option>
               </select>
-              <button className="btn btn-ghost" type="button" style={{ width: "100%", padding: 12 }}
-                onClick={async () => {
-                  try {
-                    await api.post(`/jobs/${j.id}/trip-fee`, { reason: tripReason });
-                    load();
-                  } catch (err) {
-                    alert(err.response?.data?.detail || "Could not charge the trip fee.");
-                  }
-                }}
-                data-testid="field-trip-fee">
-                Couldn&apos;t calibrate, charge $30 trip fee
-              </button>
+              {confirmTrip ? (
+                <div data-testid="field-trip-confirm">
+                  <p style={{ margin: "0 0 10px", fontSize: 14, lineHeight: 1.45 }}>
+                    This completes the job and bills the shop $30.
+                  </p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn btn-ghost" type="button" style={{ flex: 1, padding: 12 }}
+                    disabled={tripBusy} onClick={() => setConfirmTrip(false)} data-testid="field-trip-cancel">
+                    Cancel
+                  </button>
+                  <button className="btn btn-primary" type="button" style={{ flex: 1, padding: 12 }}
+                    disabled={tripBusy}
+                    onClick={async () => {
+                      setTripBusy(true);
+                      try {
+                        await api.post(`/jobs/${j.id}/trip-fee`, { reason: tripReason });
+                        setConfirmTrip(false);
+                        load();
+                      } catch (err) {
+                        alert(err.response?.data?.detail || "Could not charge the trip fee.");
+                      } finally {
+                        setTripBusy(false);
+                      }
+                    }}
+                    data-testid="field-trip-confirm-yes">
+                    {tripBusy ? "Charging…" : "Charge $30"}
+                  </button>
+                  </div>
+                </div>
+              ) : (
+                <button className="btn btn-ghost" type="button" style={{ width: "100%", padding: 12 }}
+                  onClick={() => setConfirmTrip(true)}
+                  data-testid="field-trip-fee">
+                  Couldn&apos;t calibrate, charge $30 trip fee
+                </button>
+              )}
             </div>
           )}
           {j.status === "complete" && (
@@ -331,7 +408,7 @@ export default function Field() {
         </h1>
         {loading && <div className="muted">Loading…</div>}
 
-        {!loading && jobs.filter(j => isPhoenixToday(j.scheduled_start)).length === 0 && (
+        {!loading && !authExpired && !link.offline && jobs.filter(j => isPhoenixToday(j.scheduled_start)).length === 0 && (
           <div className="surface muted" style={{ padding: 24, textAlign: "center" }}>No jobs today.</div>
         )}
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -509,21 +586,23 @@ function Phone({ children }) {
 function Header({ name, onLogout, back }) {
   return (
     <header style={{
-      display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 14px",
       borderBottom: "1px solid var(--border)", position: "sticky", top: 0, background: "var(--bg-primary)", zIndex: 10,
     }}>
-      {back ? (
-        <button className="btn btn-ghost" onClick={back} data-testid="field-back">← Back</button>
-      ) : (
-        <span className="brand-mark" style={{ fontSize: 18 }}>
-          <span className="brand-word">CAL</span>
-          <span className="brand-suffix">OS</span>
-        </span>
-      )}
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <span className="muted" style={{ fontSize: 12 }}>{name}</span>
-        <button className="btn btn-ghost" onClick={onLogout} data-testid="field-logout">Out</button>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 14px" }}>
+        {back ? (
+          <button className="btn btn-ghost" onClick={back} data-testid="field-back">← Back</button>
+        ) : (
+          <span className="brand-mark" style={{ fontSize: 18 }}>
+            <span className="brand-word">CAL</span>
+            <span className="brand-suffix">OS</span>
+          </span>
+        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span className="muted" style={{ fontSize: 12 }}>{name}</span>
+          <button className="btn btn-ghost" onClick={onLogout} data-testid="field-logout">Out</button>
+        </div>
       </div>
+      <OfflineBanner />
     </header>
   );
 }

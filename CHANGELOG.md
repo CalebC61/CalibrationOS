@@ -15,6 +15,32 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Fixed — field app stays up when the signal drops (2026-12-01)
+A failed fetch used to hit the global error boundary and replace the screen
+with "Something went wrong." Polls and page loads now catch that, keep the
+last data, and show "Offline, retrying." An expired sign-in (401 with a
+bearer token) goes to the sign-in page instead of hanging on Loading or
+showing an empty day. The field screen resets notes and PASS/FAIL when the
+next job opens, asks before the $30 couldn't-calibrate charge, and polls
+every 30 seconds while the tab is visible (two minutes when it is hidden,
+backing off from 5 seconds after a failure).
+
+### Added — field jobs open offline, and the app can be installed (2026-12-01)
+`yarn build` still prerenders the public pages, then bundles `frontend/sw/sw.js`
+with the esbuild already used by prerender and runs `@serwist/build`
+`injectManifest` (`frontend/scripts/inject-sw.mjs`). Two pinned dev
+dependencies: `serwist@9.6.0` and `@serwist/build@9.6.0`. The worker
+precaches the app shell and uses NetworkFirst (3 second timeout) for
+`GET /api/jobs` and `GET /api/jobs/:id` only. The `_` cache-buster is stripped
+from the cache key. Writes, sign-in, Stripe, and other shops' data are not
+cached. Logout clears the saved-job cache. A cached response shows
+"Offline, showing saved jobs from {Phoenix time}." A new service worker waits
+until Reload, or until the next time the page is hidden. Public marketing
+URLs are excluded from the navigation fallback so the prerendered HTML still
+loads. `manifest.webmanifest` plus 192 and 512 icons scaled from the existing
+apple-touch icon make the field app installable. The worker registers in
+production only.
+
 ### Fixed — date-bound job edit tests (2026-12-01)
 Eight tests in `backend/tests/test_job_edits.py` book days in Thanksgiving week
 2026. Once those days passed, four failed with "That date is in the past." on

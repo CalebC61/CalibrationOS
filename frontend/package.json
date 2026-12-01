@@ -66,7 +66,7 @@
   },
   "scripts": {
     "start": "craco start",
-    "build": "craco build && node scripts/prerender.mjs",
+    "build": "craco build && node scripts/prerender.mjs && node scripts/inject-sw.mjs",
     "test": "craco test"
   },
   "browserslist": {
@@ -86,6 +86,7 @@
     "@craco/craco": "7.1.0",
     "@emergentbase/visual-edits": "https://assets.emergent.sh/npm/emergentbase-visual-edits-1.0.8.tgz",
     "@eslint/js": "9.23.0",
+    "@serwist/build": "9.6.0",
     "@testing-library/dom": "10.4.0",
     "@testing-library/jest-dom": "6.6.3",
     "@testing-library/react": "16.3.0",
@@ -100,6 +101,7 @@
     "eslint-plugin-react-hooks": "5.2.0",
     "globals": "15.15.0",
     "postcss": "8.4.49",
+    "serwist": "9.6.0",
     "tailwindcss": "3.4.17"
   },
   "packageManager": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e"

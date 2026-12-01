@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../lib/api";
+import { noteFetchSuccess } from "../lib/connectivity";
+import { useGuardedLoad } from "../lib/retryLoad";
 import OwnerPage, { OwnerTitle } from "../components/OwnerPage";
 
 const KIND_LABEL = {
@@ -9,7 +11,13 @@ const KIND_LABEL = {
 
 export default function Messages({ bare = false }) {
   const [logs, setLogs] = useState([]);
-  useEffect(() => { api.get("/sms-log").then(r => setLogs(r.data)); }, []);
+  const [loaded, setLoaded] = useState(false);
+  useGuardedLoad(async () => {
+    const response = await api.get("/sms-log");
+    setLogs(response.data);
+    setLoaded(true);
+    noteFetchSuccess(response);
+  }, []);
   return (
     <OwnerPage bare={bare}>
       <OwnerTitle bare={bare} style={{ marginBottom: 8 }}>Messages</OwnerTitle>
@@ -27,7 +35,7 @@ export default function Messages({ bare = false }) {
             <div style={{ marginTop: 8, fontSize: 14 }}>{l.body}</div>
           </div>
         ))}
-        {logs.length === 0 && <div className="muted">No messages yet.</div>}
+        {loaded && logs.length === 0 && <div className="muted">No messages yet.</div>}
       </div>
     </OwnerPage>
   );

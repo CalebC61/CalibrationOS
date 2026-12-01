@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { noteFetchSuccess } from "../lib/connectivity";
 import { useRefreshOnShow } from "../lib/refreshOnShow";
+import { useGuardedLoad } from "../lib/retryLoad";
 import { useOwnerSection } from "../lib/ownerSections";
 import Shell from "../components/Shell";
 import SectionSwitch from "../components/SectionSwitch";
@@ -59,12 +61,14 @@ function PricingTab() {
   const [saving, setSaving] = useState(false);
 
   async function load() {
-    const { data } = await api.get("/reference/pricing");
+    const response = await api.get("/reference/pricing");
+    const data = response.data;
     setPricing(data);
     const map = {}; data.forEach(p => { map[p.calibration_type] = p.price; });
     setEdit(map);
+    noteFetchSuccess(response);
   }
-  useEffect(() => { load(); }, []);
+  useGuardedLoad(load, []);
 
   async function save() {
     setSaving(true);
@@ -113,11 +117,13 @@ function WholesaleCards() {
   const [saving, setSaving] = useState(false);
 
   async function load() {
-    const { data } = await api.get("/reference/wholesale-rates");
+    const response = await api.get("/reference/wholesale-rates");
+    const data = response.data;
     setCards({ realfast: data.realfast || {}, preferred: data.preferred || {} });
     setTripFee(data.trip_fee);
+    noteFetchSuccess(response);
   }
-  useEffect(() => { load(); }, []);
+  useGuardedLoad(load, []);
 
   function setRate(card, key, value) {
     setCards(current => ({ ...current, [card]: { ...current[card], [key]: value } }));
@@ -175,7 +181,8 @@ function TechniciansTab() {
   const [draft, setDraft] = useState({ name: "", phone: "", home_address: "", service_radius_miles: "" });
 
   async function load() {
-    const { data } = await api.get("/routing-techs");
+    const response = await api.get("/routing-techs");
+    const data = response.data;
     setTechs(data);
     const next = {};
     data.forEach(t => {
@@ -197,8 +204,9 @@ function TechniciansTab() {
       };
     });
     setEdits(next);
+    noteFetchSuccess(response);
   }
-  useEffect(() => { load(); }, []);
+  useGuardedLoad(load, []);
 
   function patch(id, fields) {
     setEdits(current => ({ ...current, [id]: { ...current[id], ...fields } }));
@@ -363,13 +371,15 @@ function ScheduleTab() {
   const [saving, setSaving] = useState(null);
 
   async function load() {
-    const { data } = await api.get("/reference/zones");
+    const response = await api.get("/reference/zones");
+    const data = response.data;
     setZones(data);
     const e = {};
     data.forEach(z => { e[z.slug] = { start: z.start, end: z.end, max_jobs: z.max_jobs, slot_minutes: z.slot_minutes, buffer_minutes: z.buffer_minutes }; });
     setEdit(e);
+    noteFetchSuccess(response);
   }
-  useEffect(() => { load(); }, []);
+  useGuardedLoad(load, []);
 
   async function save(slug) {
     setSaving(slug);
@@ -437,14 +447,14 @@ function IntegrationsTab({ onOpenGrowth }) {
 
   const load = useCallback(async () => {
     const gen = ++readGen.current;
-    try {
-      const { data } = await api.get("/integrations/status");
-      if (gen !== readGen.current) return;
-      setStatus(data);
-    } catch { /* keep the status already on screen */ }
+    const response = await api.get("/integrations/status");
+    if (gen !== readGen.current) return;
+    setStatus(response.data);
+    noteFetchSuccess(response);
   }, []);
 
   useRefreshOnShow(load);
+  useGuardedLoad(load, [load]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -452,8 +462,7 @@ function IntegrationsTab({ onOpenGrowth }) {
     if (x === "connected") setBanner({ ok: true, msg: "Xero connected. A completed job will file a draft for review." });
     else if (x === "error") setBanner({ ok: false, msg: "Xero connection failed. Please try connecting again." });
     if (x) window.history.replaceState({}, "", window.location.pathname);
-    load();
-  }, [load]);
+  }, []);
 
   async function connectXero() {
     setBusy(true);
