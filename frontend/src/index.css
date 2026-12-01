@@ -576,6 +576,24 @@ html, body, #root {
   gap: 8px;
 }
 .slot-grid .btn { white-space: normal; min-height: 44px; }
+.window-list { display: flex; flex-direction: column; gap: 8px; }
+.window-list .btn {
+  width: 100%;
+  min-height: 52px;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  white-space: normal;
+}
+.window-list .window-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 500;
+}
 @media (max-width: 640px) {
   .book-card { padding: 16px; }
   .book-split { grid-template-columns: 1fr; }

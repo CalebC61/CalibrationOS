@@ -184,10 +184,12 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
     const path = owner ? `/shops/${shopId}/availability` : "/portal/availability";
     http.post(path, { job_address: address, date }).then(({ data }) => {
       if (cancelled || seq !== slotSeq.current) return;
-      const nextSlots = Array.isArray(data.slots) ? data.slots : [];
+      const nextSlots = owner
+        ? (Array.isArray(data.slots) ? data.slots : [])
+        : (Array.isArray(data.windows) ? data.windows : []);
       setSlots(nextSlots);
       setSlotsError(false);
-      if (nextSlots.length === 0) setSlotsMsg(data.message || "No slots available.");
+      if (nextSlots.length === 0) setSlotsMsg(data.message || (owner ? "No slots available." : "No arrival windows that day."));
       else setSlotsMsg("");
     }).catch((e) => {
       if (cancelled || seq !== slotSeq.current) return;
@@ -297,7 +299,8 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
     setBookError("");
     const body = {
       job_address: address,
-      scheduled_start: chosen.start,
+      scheduled_start: chosen.estimated_arrival || chosen.start,
+      ...(chosen.id ? { arrival_window_id: chosen.id } : {}),
       customer_last_name: veh.customer_last_name,
       customer_first_name: veh.customer_first_name.trim() || null,
       notes: veh.notes.trim() || null,
@@ -380,6 +383,12 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
         <div className="muted">Ref #{confirmation.booking_reference}</div>
         {confirmation.warranty_label && (
           <div style={{ marginTop: 12, fontSize: 14 }} data-testid="portal-warranty-label">{confirmation.warranty_label}</div>
+        )}
+        {confirmation.arrival_window_label && (
+          <div style={{ marginTop: 12, fontSize: 14 }} data-testid="portal-confirm-window">
+            {confirmation.arrival_window_label}
+            {confirmation.estimated_arrival ? ` · around ${fmt(confirmation.estimated_arrival)}` : ""}
+          </div>
         )}
         {confirmation.price != null && (
           <div className="font-mono" style={{ marginTop: 8 }} data-testid="portal-confirm-price">
@@ -477,7 +486,29 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
                 Try again
               </button>
             )}
-            {slots.length > 0 && (
+            {!owner && slots.length > 0 && (
+              <div style={{ marginTop: 16 }}>
+                <div className="label" id="window-label">Arrival window</div>
+                <p className="muted" id="window-help" style={{ fontSize: 13, margin: "4px 0 10px" }}>
+                  We arrive during the window, not at a set minute.
+                </p>
+                <div className="window-list" role="group" aria-labelledby="window-label" aria-describedby="window-help">
+                  {slots.map(w => (
+                    <button key={w.id} type="button"
+                      className={"btn " + (chosen?.id === w.id ? "btn-primary" : "btn-ghost")}
+                      onClick={() => setChosen(w)} data-testid={`b-window-${w.id}`}
+                      aria-pressed={chosen?.id === w.id}>
+                      <span>{w.label}</span>
+                      <span className="window-meta">
+                        {w.estimated_arrival ? <span>{`Around ${fmt(w.estimated_arrival)}`}</span> : null}
+                        {w.requires_approval ? <span>Pending approval</span> : null}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {owner && slots.length > 0 && (
               <div style={{ marginTop: 16 }}>
                 <div className="label">Available times</div>
                 <div className="slot-grid">
@@ -547,7 +578,7 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
             </div>
             {!owner && chosen?.requires_approval && (
               <div style={{ fontSize: 14, marginBottom: 12 }} data-testid="approval-note">
-                Pending owner approval. This time is held until the owner approves it.
+                Pending owner approval. This window is held until the owner approves it.
               </div>
             )}
             {!owner && (
@@ -581,7 +612,7 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
               </div>
             )}
             <div className="elevated" style={{ padding: 14, fontSize: 14 }}>
-              <Row k="When" v={`${new Date(chosen.start).toLocaleDateString()} · ${fmt(chosen.start)}`} />
+              <Row k="When" v={whenLine(chosen)} />
               <Row k="Vehicle" v={`${veh.year} ${veh.make} ${veh.model}`} />
               <Row k="Customer" v={[veh.customer_first_name, veh.customer_last_name].filter(s => s.trim()).join(" ")} />
               <Row k="Total" v={`$${shownPrice.toFixed(2)}`} bold />
@@ -613,7 +644,7 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
               </div>
             )}
             <Nav onBack={() => setStep(1)} onNext={askSubmit}
-              nextLabel={submitting ? "Booking…" : (!owner && chosen?.requires_approval ? "Request this time" : "Confirm Booking")}
+              nextLabel={submitting ? "Booking…" : (!owner && chosen?.requires_approval ? "Request this window" : "Confirm Booking")}
               nextDisabled={submitting || !veh.customer_last_name.trim() || !String(veh.year).trim() || !veh.make.trim() || !veh.model.trim() || (!owner && redoChecked && !redoOf)} />
           </Card>
         )}
@@ -627,6 +658,16 @@ export default function BookingForm({ variant = "shop", shopId = null }) {
       )}
     </Frame>
   );
+}
+
+function whenLine(chosen) {
+  if (!chosen?.start) return "";
+  const day = new Date(chosen.start).toLocaleDateString();
+  if (chosen.label) {
+    const around = chosen.estimated_arrival ? ` · around ${fmt(chosen.estimated_arrival)}` : "";
+    return `${day} · ${chosen.label}${around}`;
+  }
+  return `${day} · ${fmt(chosen.start)}`;
 }
 
 const Card = ({ title, sub, children }) => (

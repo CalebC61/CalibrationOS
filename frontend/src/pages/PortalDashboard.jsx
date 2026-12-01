@@ -110,7 +110,10 @@ export default function PortalDashboard() {
                   icon={pinIcon(j.route_order || "Y", "#FF5F1F", false, "#0a0a0a")}>
                   <Tooltip>
                     <div style={{ fontSize: 12 }}>
-                      <b>Your job · {windowFor(j.scheduled_start, j.scheduled_end)}</b><br />
+                      <b>Your job · {j.arrival_window_label || windowFor(j.scheduled_start, j.scheduled_end)}</b><br />
+                      {j.arrival_window_label && (j.estimated_arrival || j.scheduled_start)
+                        ? <>around {fmt(j.estimated_arrival || j.scheduled_start)}<br /></>
+                        : null}
                       {j.vehicle_year} {j.vehicle_make} {j.vehicle_model}<br />
                       {j.job_address}
                     </div>
@@ -164,7 +167,16 @@ export default function PortalDashboard() {
                     <WarrantyBadge job={j} />
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <div className="font-display" style={{ fontWeight: 700 }}>{fmt(j.scheduled_start)}</div>
+                    {j.arrival_window_label ? (
+                      <>
+                        <div className="font-display" style={{ fontWeight: 700 }} data-testid={`portal-window-${j.id}`}>{j.arrival_window_label}</div>
+                        <div style={{ fontSize: 13, marginTop: 4 }} data-testid={`portal-eta-${j.id}`}>
+                          Around {fmt(j.estimated_arrival || j.scheduled_start)}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="font-display" style={{ fontWeight: 700 }}>{fmt(j.scheduled_start)}</div>
+                    )}
                     <div className="font-mono" style={{ fontSize: 13, marginTop: 4 }}>${j.price.toFixed(2)}</div>
                   </div>
                 </div>

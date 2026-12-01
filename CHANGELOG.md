@@ -15,6 +15,39 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Added — shop arrival windows (2026-12-01)
+The shop portal and the same-day add-on (the same Book screen, today's date)
+offer three America/Phoenix arrival windows: 8:00–12:00, 10:00–2:00, and
+1:00–5:00. A window is hidden when the new job cannot be reached inside it
+given the day's jobs, durations, and drive times. Overlapping windows stay
+bookable when both fit.
+
+The promise is stored on the job as `arrival_window_id`,
+`arrival_window_start`, `arrival_window_end`, and `arrival_window_label`.
+`scheduled_start` / `scheduled_end` remain the working clock: for a window
+job they are the sequenced arrival and the end of the on-site block.
+`estimated_arrival` is that same arrival. Jobs booked before this change,
+and times the owner sets, have no window fields and stay exact.
+
+Ordering lives in `backend/windows.py` (no new dependency). It tries every
+order up to ten stops, then cheapest insertion. Drive minutes come from the
+existing pair cache and daily budget; the solver reuses one departure per
+pair and does not add a Maps call. The day is ordered again when a job is
+added, and once the evening before and once the morning of (5:00 PM and
+5:00 AM Phoenix). A failed plan is stamped so the board does not retry on
+every refresh. Exact clocks are not moved. Owner reschedule or an edit of
+the clock clears the window so the new time stays put. An address change
+keeps the window and is refused when that window can no longer be reached.
+
+`POST /api/portal/availability` returns `windows` and an empty `slots` list.
+`POST /api/portal/book` accepts `arrival_window_id`. The owner availability
+and book paths still use exact times. A portal book that sends only
+`scheduled_start` (the before-8 approval path and existing tests) is
+unchanged. The confirmation email names the window. The shop sees "Around
+…" for its own job. Another shop's stop on the day map is still route order,
+the window or the exact span, and a block-rounded pin — no name and no ETA.
+VROOM was not added; it needs a binary and a host. See the pull request.
+
 ### Fixed — Charge Now and live card-form key (2026-12-01)
 Money → Charges **Charge Now** uses the same off-session charge as **Charge card now**.
 The amount includes a late fee. The idempotency key stays on the current attempt.
