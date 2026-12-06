@@ -28,7 +28,7 @@ from safety import (  # noqa: E402
     late_fee_sweep_allowed,
     stripe_key_for_use,
 )
-from secret_scan import scan_repo  # noqa: E402
+from secret_scan import scan_repo, scan_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
@@ -370,6 +370,28 @@ def test_no_live_stripe_prefix_is_committed():
 def test_secret_scan_is_clean():
     found = scan_repo()
     assert found == [], "\n".join(item.public() for item in found)
+
+
+def test_secret_scan_flags_a_planted_key_and_does_not_print_it(tmp_path, capsys):
+    """A fake key in a temp file is flagged. The report never contains the key."""
+    token = "sk_live_" + "FAKE" + "CHECK00000000"
+    planted = tmp_path / "planted.txt"
+    planted.write_text("note " + token + "\n", encoding="utf-8")
+    assert token in planted.read_text(encoding="utf-8")
+    found = scan_text("planted.txt", planted.read_text(encoding="utf-8"))
+    assert [item.rule for item in found] == ["stripe_live"]
+    assert found[0].line == 1
+    for item in found:
+        print(item.public())
+    printed = capsys.readouterr()
+    report = printed.out + printed.err
+    assert "secret_scan: stripe_live planted.txt:1 (redacted)" in report
+    assert token not in report
+    for item in found:
+        assert token not in item.public()
+        assert token not in item.rule
+        assert token not in item.path
+        assert token not in str(item.line)
 
 
 def _http_routes():

@@ -23,7 +23,11 @@ text. `CLAUDE.md` now points at those checks and keeps only the calls a test
 cannot make. Growth email no longer falls back to `send_email` when
 `deliver_shop_email` was not passed in. The running app already passes it, so
 a held message stays held. `SHOP_EMAILS_ENABLED` and `BILLING_ENABLED` are
-unchanged.
+unchanged. `CLAUDE.md` keeps a short leave-alone list (Xero drafts, Maps
+cache, charge idempotency, Assist confirm, `client_views.py`, env keys, the
+server bind, no `google-adk`, Emergent code). `secret_scan` is tested with a
+fake key in a temp file. The report names the file and line and does not
+print the key.
 
 ### Fixed — window booking review (2026-12-01)
 The route fingerprint stored on a job is now a sha256 digest. Shop portal

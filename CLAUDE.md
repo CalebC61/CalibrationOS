@@ -52,6 +52,17 @@ These match production today. A tighter gate would change it. Say so and stop.
   `APP_ENV` is not production. Do not delete that fallback in order to make a
   test look stricter.
 
+## Leave alone
+
+- Xero is draft-only. Never create a contact. Never authorise or send the invoice.
+- Maps cost control stays: traffic-aware routes, and a 12-hour drive-time cache.
+- A card charge keeps its idempotency key. A network error is not retried with a new key.
+- An Assist change shows a confirm card before it runs.
+- `client_views.py` is the JSON allowlist. Xero tokens and Stripe ids stay out of responses.
+- Add env keys. Never delete one. Do not change the server bind config.
+- Module 8 avoids `google-adk`. That package's FastAPI pin conflicts with this app.
+- Never delete Emergent-generated code without approval.
+
 ## Judgment calls
 
 - Stack stays as built: FastAPI in `backend/server.py` (do not split it),
