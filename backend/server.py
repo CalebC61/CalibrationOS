@@ -225,7 +225,7 @@ def xero_enabled() -> bool:
     return bool(XERO_CLIENT_ID and XERO_CLIENT_SECRET and XERO_REDIRECT_URI)
 
 # Module 9 — Partner Growth Engine (Power Connector 5+50+100 + Zeely-lite reels — reels deferred).
-# No external credentials required (dispatch reuses mock_send_sms/send_email below), so this is a
+# No external credentials required (SMS stays on mock_send_sms; email uses deliver_shop_email), so this is a
 # plain on/off switch rather than a credential-presence check like xero_enabled() above.
 GROWTH_MODULE_ENABLED = os.environ.get('GROWTH_MODULE_ENABLED', 'true').lower() == 'true'
 

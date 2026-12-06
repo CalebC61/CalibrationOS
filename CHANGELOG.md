@@ -15,6 +15,16 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+### Added — agent safety locks (2026-12-06)
+Shop mail, billing defaults, live Stripe keys, invite and Growth send, and
+`OWNER_PASSWORD` are checked in `backend/tests/test_agent_locks.py`. CI runs
+`backend/secret_scan.py`, which prints a rule and a path and never the matched
+text. `CLAUDE.md` now points at those checks and keeps only the calls a test
+cannot make. Growth email no longer falls back to `send_email` when
+`deliver_shop_email` was not passed in. The running app already passes it, so
+a held message stays held. `SHOP_EMAILS_ENABLED` and `BILLING_ENABLED` are
+unchanged.
+
 ### Fixed — window booking review (2026-12-01)
 The route fingerprint stored on a job is now a sha256 digest. Shop portal
 responses (`/portal/day-map`, `/portal/jobs`, `/portal/jobs/{id}`) leave that

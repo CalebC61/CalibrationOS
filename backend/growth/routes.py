@@ -8,6 +8,8 @@ deliver_shop_email are injected in from server.py's already-constructed objects 
 v1 scope: contacts, the 5/50/100 grid, daily nurture-touch nudges, and 3-D intros — all real,
 with dispatch reusing the existing mock_send_sms (SMS) helper. Growth email goes through
 deliver_shop_email, which holds the message while SHOP_EMAILS_ENABLED is off.
+send_email is accepted so existing callers keep the same arguments. It is not a
+fallback: calling it here would skip that hold.
 Reels (ReelAsset) are explicitly out of scope this pass — no video-generation capability exists
 yet; see docs/module9/README.md.
 """
@@ -205,8 +207,9 @@ def build_growth_router(db, require_owner, mock_send_sms, send_email, deliver_sh
         return await db.touches.find_one({"id": touch_id}, {"_id": 0})
 
     async def _deliver_email(to: str, subject: str, html: str, kind: str, meta: dict):
-        sender = deliver_shop_email or send_email
-        return await sender(to, subject, html, kind=kind, meta=meta)
+        if deliver_shop_email is None:
+            raise RuntimeError("Growth email requires deliver_shop_email")
+        return await deliver_shop_email(to, subject, html, kind=kind, meta=meta)
 
     async def _dispatch_touch(touch: dict, contact: dict) -> dict:
         """Dispatch one approved touch.

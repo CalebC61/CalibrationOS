@@ -22,6 +22,7 @@ Read this when you (Emergent AI) resume development after Claude Code worked on 
 
 ## What changed in the latest Claude sessions
 See `CHANGELOG.md` for the full log. Current state:
+- **Session (2026-12-06): agent safety locks.** Shop mail, billing defaults, live Stripe keys, invite and Growth send, and `OWNER_PASSWORD` are tests in `backend/tests/test_agent_locks.py`. CI runs `backend/secret_scan.py`. `CLAUDE.md` points at those checks. Growth email uses `deliver_shop_email` only. `SHOP_EMAILS_ENABLED` and `BILLING_ENABLED` are unchanged. No new env var.
 - **Session (2026-12-01): Charge Now and the card form.** Money → Charges uses the same card charge as Charge card now, including a late fee. A network error is not treated as a decline. Charge mode records a paid Stripe invoice only after the charge succeeds. The card form still blocks a `pk_live_` key unless `REACT_APP_ALLOW_LIVE_STRIPE` is true. That flag is unset. `BILLING_ENABLED` and `SHOP_EMAILS_ENABLED` are unchanged.
 - **Session (2026-11-19): public header.** Six links: Home, Pricing, Service
   area, Contact, Shop login (`/portal/login`), and Create account (`/signup`).
