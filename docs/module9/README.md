@@ -25,8 +25,8 @@ ADAS calibration B2B sublet growth (glass shops → collision radar).
   picks a `NURTURE_TEMPLATES` entry by favor state (first favor → TSB tip, second favor → co-branded
   reel offer, 2+ favors → Three Golden Questions, `can_ask()` → the Ask, otherwise a check-in).
 - **Touches** — approve → send, with **real dispatch**: `sms` via the existing `mock_send_sms`
-  (Twilio itself is separately on hold, not part of this module), `email` via the existing
-  `send_email` (Resend-if-configured, else logged). Sending updates the contact's
+  (Twilio itself is separately on hold, not part of this module), `email` via
+  `deliver_shop_email` (held until `SHOP_EMAILS_ENABLED` is on). Sending updates the contact's
   `favors_given`/`favors_asked`/`last_touch_at`/`next_touch_due`.
 - **3-D Introductions** — approve → send, emails both sides, bumps `favors_given` on both contacts
   once both sends complete.
