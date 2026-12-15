@@ -2,13 +2,9 @@
 
     cd backend && pytest tests/test_routing.py -v
 """
-import os
-import sys
 from datetime import datetime, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from routing import (  # noqa: E402
+from routing import (
     assign_technician,
     availability_windows,
     owner_routing_updates,

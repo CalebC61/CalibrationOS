@@ -6,30 +6,24 @@ An eligible Complete files no Xero draft and charges no card.
     cd backend && pytest tests/test_warranty.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import datetime, time, timedelta, timezone
 
 import httpx
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from billing import billing_plan  # noqa: E402
-from business_time import BUSINESS_TZ, business_date  # noqa: E402
-from charging import chargeable_reason  # noqa: E402
-from onboarding import READY_BILLING  # noqa: E402
-from warranty import (  # noqa: E402
+import server
+from billing import billing_plan
+from business_time import BUSINESS_TZ, business_date
+from charging import chargeable_reason
+from onboarding import READY_BILLING
+from warranty import (
     BILLED_LABEL,
     FREE_LABEL,
     SKIP_REASON,
     days_after,
     is_within_warranty,
 )
-from xero_invoice import price_updates_for_calibration_change  # noqa: E402
+from xero_invoice import price_updates_for_calibration_change
 
 TODAY = business_date()
 

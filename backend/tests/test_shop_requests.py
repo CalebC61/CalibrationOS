@@ -3,18 +3,12 @@
     cd backend && pytest tests/test_shop_requests.py -v
 """
 import asyncio
-import os
-import sys
 
 import httpx
 from starlette.requests import Request
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from onboarding import (  # noqa: E402
+import server
+from onboarding import (
     SHOP_REQUEST_ATTEMPT_LIMIT,
     SHOP_REQUEST_LIMIT_MESSAGE,
     reset_rate_limits,

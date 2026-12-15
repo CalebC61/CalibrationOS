@@ -4,13 +4,9 @@ Opening a link does not change the job. Confirming it does, once.
 
     cd backend && pytest tests/test_owner_links.py -v
 """
-import os
-import sys
 from datetime import datetime, timedelta, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from owner_links import (  # noqa: E402
+from owner_links import (
     assess_owner_link,
     mark_used,
     mint_owner_link,

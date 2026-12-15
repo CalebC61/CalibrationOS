@@ -4,16 +4,10 @@ Safari reuses a GET that has no Cache-Control. The owner then keeps the old
 Xero connection and the old draft badge until a full reload.
 """
 import asyncio
-import os
-import sys
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
+import server
 
 
 def test_api_responses_are_not_stored(monkeypatch):

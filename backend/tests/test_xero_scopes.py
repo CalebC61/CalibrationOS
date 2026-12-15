@@ -3,14 +3,8 @@
 Apps created after 2 March 2026 reject the broad accounting.transactions scope.
     cd backend && pytest tests/test_xero_scopes.py -v
 """
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
+import server
 
 EXPECTED = (
     "openid profile email accounting.invoices accounting.contacts "

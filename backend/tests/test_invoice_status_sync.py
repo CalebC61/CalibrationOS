@@ -8,18 +8,12 @@ invoice.finalized event must not reopen a job that is already paid.
 """
 import asyncio
 import logging
-import os
-import sys
 
 import httpx
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from billing import invoice_due_on  # noqa: E402
+import server
+from billing import invoice_due_on
 
 # 11:30pm America/Phoenix on Nov 18 is already Nov 19 in UTC.
 # Seven Phoenix days later is Nov 25, not Nov 26.

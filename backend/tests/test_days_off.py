@@ -2,13 +2,9 @@
 
     cd backend && pytest tests/test_days_off.py -v
 """
-import os
-import sys
 from datetime import date
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from days_off import (  # noqa: E402
+from days_off import (
     closure_message,
     holiday_records,
     jobs_to_flag,

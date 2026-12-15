@@ -2,14 +2,10 @@
 
     cd backend && pytest tests/test_address_pin.py -v
 """
-import os
-import sys
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from address_pin import (  # noqa: E402
+from address_pin import (
     ADDRESS_NOT_FOUND,
     OUTSIDE_VALLEY,
     AddressNotFound,
@@ -17,7 +13,7 @@ from address_pin import (  # noqa: E402
     interpret_live_geocode,
     pin_refusal,
 )
-from google_maps import (  # noqa: E402
+from google_maps import (
     METRO_LAT_MAX,
     METRO_LAT_MIN,
     METRO_LNG_MAX,

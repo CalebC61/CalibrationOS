@@ -5,19 +5,13 @@ No live Mongo. The routes run against an in-memory store:
 """
 import asyncio
 import html
-import os
-import sys
 from datetime import timedelta
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from business_time import business_day_bounds, business_date  # noqa: E402
-from onboarding import READY_BILLING, invite_email_html, welcome_email_html  # noqa: E402
+import server
+from business_time import business_day_bounds, business_date
+from onboarding import READY_BILLING, invite_email_html, welcome_email_html
 
 TODAY_START, _TODAY_END = business_day_bounds(business_date())
 FUTURE = (TODAY_START + timedelta(days=1, hours=10)).isoformat()

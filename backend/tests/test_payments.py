@@ -5,13 +5,9 @@ payment_method_types on create. These tests do not call Stripe.
 
     cd backend && pytest tests/test_payments.py -v
 """
-import os
-import sys
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from payments import (  # noqa: E402
+from payments import (
     charge_job,
     create_anonymous_setup_intent,
     create_checkout_setup,

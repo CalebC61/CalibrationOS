@@ -3,20 +3,14 @@
     cd backend && pytest tests/test_p0_guards.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import datetime, timedelta, timezone
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from address_pin import ADDRESS_NOT_FOUND  # noqa: E402
-from google_maps import GoogleMapsError  # noqa: E402
-from owner_links import mint_owner_link  # noqa: E402
+import server
+from address_pin import ADDRESS_NOT_FOUND
+from google_maps import GoogleMapsError
+from owner_links import mint_owner_link
 
 
 def _match(doc, query):

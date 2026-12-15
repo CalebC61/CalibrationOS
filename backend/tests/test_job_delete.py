@@ -7,17 +7,11 @@ cancel, reschedule, email, text, or call Xero or Stripe. Invoice rows stay,
 because the invoice in Xero or Stripe is left alone.
 """
 import asyncio
-import os
-import sys
 
 import httpx
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
+import server
 
 START = "2026-11-17T16:00:00+00:00"
 END = "2026-11-17T17:00:00+00:00"

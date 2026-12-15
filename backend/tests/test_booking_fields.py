@@ -3,19 +3,12 @@
 Pure helpers, plus the request model. No live server:
     cd backend && pytest tests/test_booking_fields.py -v
 """
-import os
-import sys
 
 import pytest
 from pydantic import ValidationError
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-from booking_fields import completion_notes, job_customer_fields  # noqa: E402
-from server import BookingIn  # noqa: E402
+from booking_fields import completion_notes, job_customer_fields
+from server import BookingIn
 
 
 def _booking(**overrides):

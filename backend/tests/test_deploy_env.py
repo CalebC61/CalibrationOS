@@ -3,16 +3,9 @@
     cd backend && pytest tests/test_deploy_env.py -v
 """
 import importlib
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-from server import _env, cors_allow_origins  # noqa: E402
-from assist.tools import _self_base_url  # noqa: E402
+from server import _env, cors_allow_origins
+from assist.tools import _self_base_url
 
 
 def test_cors_strips_spaces_and_keeps_both_site_origins(monkeypatch):

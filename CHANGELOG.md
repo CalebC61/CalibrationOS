@@ -15,6 +15,8 @@ down is the previous cut (Xero, 2026-06-16), not a second current version.
 `backend/tests/test_version.py` fails if the top changelog heading and the package
 version drift apart.
 
+- Tests only (2026-12-14): backend path/env setup moved to `pytest.ini` + `conftest.py`, removing 108 copied `noqa: E402`; `test_no_unjustified_suppressions.py` now fails on any lint suppression without a rule and a reason.
+
 ### Fixed — window booking review (2026-12-01)
 The route fingerprint stored on a job is now a sha256 digest. Shop portal
 responses (`/portal/day-map`, `/portal/jobs`, `/portal/jobs/{id}`) leave that

@@ -7,17 +7,11 @@ later. The agreement signature alone is not that acceptance.
     cd backend && pytest tests/test_invite_charge_terms.py -v
 """
 import asyncio
-import os
-import sys
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from onboarding import AGREEMENT_VERSION, CARD_MESSAGES, CHARGE_ACCEPTANCE_TEXT  # noqa: E402
+import server
+from onboarding import AGREEMENT_VERSION, CARD_MESSAGES, CHARGE_ACCEPTANCE_TEXT
 
 
 def _match(doc, query):

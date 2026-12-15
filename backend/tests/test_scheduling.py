@@ -5,15 +5,11 @@ Injected drives match the smart-scheduling plan (Gilbert home):
 home→Surprise 89, home→San Tan 34, San Tan↔Surprise 117.
 Duration 20, buffer 15, grid 15. 8:00 AM Phoenix is 15:00 UTC.
 """
-import os
-import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from scheduling import candidate_slots, placement_error  # noqa: E402
+from scheduling import candidate_slots, placement_error
 
 HOME = (33.3528, -111.7890)       # Gilbert
 SURPRISE = (33.6292, -112.3679)

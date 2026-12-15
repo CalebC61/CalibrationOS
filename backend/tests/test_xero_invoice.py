@@ -3,11 +3,8 @@
     cd backend && pytest tests/test_xero_invoice.py tests/test_xero_draft.py -v
 """
 import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from xero_invoice import (  # noqa: E402
+from xero_invoice import (
     DEFAULT_SPECIAL_RATES,
     contact_search_name,
     invoice_date,
