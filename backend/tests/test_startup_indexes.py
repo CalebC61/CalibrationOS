@@ -6,14 +6,8 @@ No live Mongo. create_index is a fake that records the spec:
 import asyncio
 import inspect
 import logging
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
+import server
 
 
 class _Duplicate(Exception):

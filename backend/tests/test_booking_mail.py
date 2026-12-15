@@ -3,13 +3,9 @@
     cd backend && pytest tests/test_booking_mail.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import datetime, timedelta, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from booking_mail import (  # noqa: E402
+from booking_mail import (
     booking_confirmation_email,
     deliver_message,
     job_cancelled_email,

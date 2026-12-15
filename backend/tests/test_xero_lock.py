@@ -3,16 +3,10 @@
     cd backend && pytest tests/test_xero_lock.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
+import server
 
 
 class _Jobs:

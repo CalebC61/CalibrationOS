@@ -3,17 +3,11 @@
     cd backend && pytest tests/test_response_secrets.py -v
 """
 import asyncio
-import os
-import sys
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from client_views import public_shop, public_shop_user, public_staff  # noqa: E402
+import server
+from client_views import public_shop, public_shop_user, public_staff
 
 
 LEAKED = {

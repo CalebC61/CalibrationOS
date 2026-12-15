@@ -5,18 +5,12 @@ which prices the job, files the invoice, and charges.
 
     cd backend && pytest tests/test_assist_completion.py -v
 """
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
+import pytest
+from pydantic import ValidationError
 
-import pytest  # noqa: E402
-from pydantic import ValidationError  # noqa: E402
-
-import server  # noqa: E402
-from assist.tools import TOOL_REGISTRY  # noqa: E402
+import server
+from assist.tools import TOOL_REGISTRY
 
 
 def test_status_updates_cannot_complete_a_job():

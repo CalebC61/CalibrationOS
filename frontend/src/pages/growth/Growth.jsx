@@ -59,7 +59,7 @@ function GrowthEnabled({ bare = false }) {
     setLoading(false);
     noteFetchSuccess(g);
   }
-  useGuardedLoad(loadAll, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useGuardedLoad(loadAll, []);
 
   const allContacts = grid ? CIRCLE_ORDER.flatMap(c => grid.circles[c] || []) : [];
   const contactById = Object.fromEntries(allContacts.map(c => [c.id, c]));

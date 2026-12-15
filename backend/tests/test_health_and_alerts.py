@@ -3,21 +3,15 @@
     cd backend && pytest tests/test_health_and_alerts.py -v
 """
 import asyncio
-import os
-import sys
 import time
 
 import httpx
 import pytest
 from fastapi import Request
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-import error_alerts  # noqa: E402
-from onboarding import reset_rate_limits  # noqa: E402
+import server
+import error_alerts
+from onboarding import reset_rate_limits
 
 
 def _client():

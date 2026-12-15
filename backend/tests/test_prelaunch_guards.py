@@ -4,20 +4,14 @@ cached geocode does not put a business name back on the street.
     cd backend && pytest tests/test_prelaunch_guards.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import timedelta
 
 import httpx
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from business_time import business_date, business_day_bounds  # noqa: E402
-from onboarding import (  # noqa: E402
+import server
+from business_time import business_date, business_day_bounds
+from onboarding import (
     CONTACT_ATTEMPT_LIMIT,
     CONTACT_LIMIT_MESSAGE,
     FORGOT_ATTEMPT_LIMIT,
@@ -29,7 +23,7 @@ from onboarding import (  # noqa: E402
     rate_limit_exceeded,
     reset_rate_limits,
 )
-from route_cost import normalize_address  # noqa: E402
+from route_cost import normalize_address
 
 STREET = "1 E Washington St, Phoenix, AZ 85004, USA"
 BUSINESS = "Downtown Phoenix Inc, " + STREET

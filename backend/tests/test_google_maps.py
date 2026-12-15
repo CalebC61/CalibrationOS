@@ -4,14 +4,11 @@ These are pure (stdlib only) and run anywhere — no server, MongoDB, or Google 
     cd backend && pytest tests/test_google_maps.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import datetime, timezone
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # backend/
-from google_maps import (  # noqa: E402
+from google_maps import (
     GoogleMapsError, in_metro, parse_geocode_response, parse_distance_matrix_response,
     parse_routes_response, routes_request_body, departure_bucket,
     geocode_request_params, distance_matrix_request_params, drive_time_cache_key, coalesce,

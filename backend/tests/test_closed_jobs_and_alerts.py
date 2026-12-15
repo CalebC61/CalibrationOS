@@ -8,18 +8,12 @@ can reach them. Delete stays the existing owner-only route.
     cd backend && pytest tests/test_closed_jobs_and_alerts.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import timedelta
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from business_time import business_date, business_day_bounds  # noqa: E402
+import server
+from business_time import business_date, business_day_bounds
 
 DAY = business_date() + timedelta(days=2)
 if DAY.weekday() == 6:

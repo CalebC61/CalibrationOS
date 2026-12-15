@@ -9,20 +9,14 @@ These tests mock Stripe. They do not turn billing or shop mail on.
     cd backend && pytest tests/test_charge_now.py tests/test_payments.py -v
 """
 import asyncio
-import os
 import re
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from billing import charge_idempotency_key  # noqa: E402
+import server
+from billing import charge_idempotency_key
 
 
 def _match(doc, query):

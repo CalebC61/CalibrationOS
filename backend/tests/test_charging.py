@@ -3,11 +3,8 @@
 These are pure (stdlib only) and run anywhere — no server, MongoDB, or Stripe key needed:
     cd backend && pytest tests/test_charging.py -v
 """
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # backend/
-from charging import cents, chargeable_reason, interpret_payment_intent, decline_message  # noqa: E402
+from charging import cents, chargeable_reason, interpret_payment_intent, decline_message
 
 COMPLETE_JOB = {"id": "job-1", "status": "complete", "price": 125.00}
 SHOP_USER_READY = {"stripe_customer_id": "cus_1", "stripe_payment_method_id": "pm_1"}

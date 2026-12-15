@@ -3,16 +3,10 @@
     cd backend && pytest tests/test_xero_callback.py -v
 """
 import asyncio
-import os
-import sys
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
+import server
 
 BASE = "https://www.thecalibrationcrew.us/settings"
 

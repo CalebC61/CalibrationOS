@@ -6,16 +6,10 @@ Owner alerts still send when OWNER_EMAILS_ENABLED is left on.
     cd backend && pytest tests/test_shop_email_hold.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import datetime, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from booking_mail import owner_emails_enabled, shop_emails_enabled  # noqa: E402
+import server
+from booking_mail import owner_emails_enabled, shop_emails_enabled
 
 WHEN = datetime(2026, 11, 13, 15, 0, tzinfo=timezone.utc)
 JOB = {

@@ -7,18 +7,14 @@ That is not auto-accepted.
 
     cd backend && pytest tests/test_addons.py -v
 """
-import os
-import sys
 from datetime import datetime, timedelta, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from addons import (  # noqa: E402
+from addons import (
     policy_from_tech, request_kind, same_day_closed_message, slot_decision,
 )
-from business_time import zone_window  # noqa: E402
+from business_time import zone_window
 from datetime import time
-from scheduling import insertion_cost  # noqa: E402
+from scheduling import insertion_cost
 
 HOME = (33.3528, -111.7890)          # Gilbert
 EAG = (33.4372, -111.8210)           # 855 E Brown Rd, Mesa

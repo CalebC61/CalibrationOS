@@ -2,18 +2,11 @@
     cd backend && pytest tests/test_regeocode.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import date, datetime, timezone
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-from regeocode import (  # noqa: E402
+from regeocode import (
     detect_zone,
     jobs_on_phoenix_day,
     location_set,
@@ -21,8 +14,8 @@ from regeocode import (  # noqa: E402
     regeocode_scope,
     zone_for_geocode,
 )
-import server  # noqa: E402
-from server import app  # noqa: E402
+import server
+from server import app
 
 GILBERT = {"lat": 33.3062, "lng": -111.8413, "formatted_address": "Gilbert, AZ", "in_metro": True}
 GOODYEAR = {"lat": 33.4353, "lng": -112.3576, "formatted_address": "Goodyear, AZ", "in_metro": True}

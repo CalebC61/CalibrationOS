@@ -4,18 +4,12 @@
 """
 import asyncio
 import json
-import os
-import sys
 from datetime import date
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from onboarding import (  # noqa: E402
+import server
+from onboarding import (
     AGREEMENT_VERSION,
     billing_view,
     booking_gate,
@@ -25,7 +19,7 @@ from onboarding import (  # noqa: E402
     reset_rate_limits,
     shop_card_backfill,
 )
-from payments import CardSetupError, verified_card  # noqa: E402
+from payments import CardSetupError, verified_card
 
 
 def _match(doc, query):

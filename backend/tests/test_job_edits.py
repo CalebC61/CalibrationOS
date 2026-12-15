@@ -4,19 +4,13 @@ No live Mongo. The routes run against an in-memory store:
     cd backend && pytest tests/test_job_edits.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import date, datetime, time, timedelta, timezone
 
 import httpx
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from business_time import BUSINESS_TZ, business_day_bounds, business_date  # noqa: E402
+import server
+from business_time import BUSINESS_TZ, business_day_bounds, business_date
 
 TODAY = business_date()
 TODAY_START, _TODAY_END = business_day_bounds(TODAY)

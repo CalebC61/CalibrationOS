@@ -5,13 +5,9 @@ Invite and password-reset mail may still send to TEST_EMAIL_ALLOWLIST.
 
     cd backend && pytest tests/test_safety.py -v
 """
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from booking_mail import mail_route  # noqa: E402
-from safety import (  # noqa: E402
+from booking_mail import mail_route
+from safety import (
     automatic_charge_allowed,
     env_flag,
     late_fee_sweep_allowed,

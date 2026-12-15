@@ -6,18 +6,12 @@ marked sent. SMS is unchanged. Resend is not called.
     cd backend && pytest tests/test_growth_email_hold.py -v
 """
 import asyncio
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
+import httpx
+from fastapi import FastAPI
 
-import httpx  # noqa: E402
-from fastapi import FastAPI  # noqa: E402
-
-import server  # noqa: E402
-from growth.routes import build_growth_router  # noqa: E402
+import server
+from growth.routes import build_growth_router
 
 
 class _Col:

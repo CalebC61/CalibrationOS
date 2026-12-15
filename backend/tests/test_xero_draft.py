@@ -4,13 +4,9 @@
 """
 import copy
 import json
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from xero_draft import HttpXeroGateway, XeroCallError, file_calibration_draft  # noqa: E402
-from xero_invoice import ACCOUNT_CODE, DEFAULT_SPECIAL_RATES  # noqa: E402
+from xero_draft import HttpXeroGateway, XeroCallError, file_calibration_draft
+from xero_invoice import ACCOUNT_CODE, DEFAULT_SPECIAL_RATES
 
 STANDARD = {"static": 125.0, "dynamic": 125.0, "dual": 175.0, "triple": 185.0, "tesla": 225.0}
 SCAN = b"%PDF-1.4 post-scan signed report"

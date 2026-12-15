@@ -5,19 +5,13 @@ Drive times are injected. No live Mongo and no Google call.
 import asyncio
 import json
 import logging
-import os
-import sys
 from datetime import datetime, time, timedelta, timezone
 
 import httpx
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-import server  # noqa: E402
-from business_time import zone_window  # noqa: E402
-from onboarding import READY_BILLING  # noqa: E402
+import server
+from business_time import zone_window
+from onboarding import READY_BILLING
 
 HOME = (33.3528, -111.7890)
 NEAR = (33.42, -111.83)

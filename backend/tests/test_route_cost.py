@@ -3,20 +3,14 @@
     cd backend && pytest tests/test_route_cost.py -v
 """
 import asyncio
-import os
-import sys
 from datetime import datetime, time, timedelta, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
-os.environ.setdefault("DB_NAME", "ci")
-
-from business_time import zone_window  # noqa: E402
-from route_cost import (  # noqa: E402
+from business_time import zone_window
+from route_cost import (
     ESSENTIALS, PRO, apply_rush, cache_ttl_seconds, collapse_queries,
     default_drive_settings, normalize_address, obviously_impossible, routing_mode,
 )
-from scheduling import (  # noqa: E402
+from scheduling import (
     annotated_drive_queries, schedule_drive_queries, slot_touching_queries,
 )
 

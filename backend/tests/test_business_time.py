@@ -3,14 +3,11 @@
 Pure (stdlib + zoneinfo). No server, MongoDB, or API key:
     cd backend && pytest tests/test_business_time.py -v
 """
-import os
-import sys
 from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # backend/
-from business_time import (  # noqa: E402
+from business_time import (
     BUSINESS_TZ, business_date, business_day_bounds, clamp_start_to_business_day,
     offered_slot_starts, zone_window,
 )
